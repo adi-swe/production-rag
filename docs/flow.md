@@ -46,10 +46,15 @@ They extract an abstract or paper text and then pass it into the chunking API ra
 
 ## Processing package responsibilities
 
-- [rag_curator/processing/cleaner.py](../rag_curator/processing/cleaner.py): normalize and clean raw text
-- [rag_curator/processing/document.py](../rag_curator/processing/document.py): define `Document` and `DocumentChunk`
-- [rag_curator/processing/chunker.py](../rag_curator/processing/chunker.py): choose and run strategy
-- [rag_curator/processing/strategies](../rag_curator/processing/strategies): strategy implementations
+- [services/processing/cleaner.py](../src/services/processing/cleaner.py): normalize and clean raw text
+- [services/processing/document.py](../src/services/processing/document.py): define `Document` and `DocumentChunk`
+- [services/processing/chunker.py](../src/services/processing/chunker.py): choose and run strategy
+- [services/processing/strategies](../src/services/processing/strategies): strategy implementations
+
+The modular ingestion coordinator lives in
+[services/ingestion/pipeline.py](../src/services/ingestion/pipeline.py). Downloaded
+PDFs are written to `data/raw/`; processed metadata and derived artifacts belong
+under `data/processed/`.
 
 ## Notes
 

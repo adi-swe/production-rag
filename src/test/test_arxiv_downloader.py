@@ -8,7 +8,7 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from rag_curator.ingestion.arxiv import ArXivDownloader
+from src.services.ingestion.downloader import ArXivDownloader
 
 
 class TestArXivDownloader(unittest.TestCase):
@@ -24,7 +24,18 @@ class TestArXivDownloader(unittest.TestCase):
             self.assertTrue(downloader.processed_dir.exists())
             self.assertIsInstance(downloader.papers_metadata, dict)
 
-    @patch("rag_curator.ingestion.arxiv.urllib.request.urlopen")
+    def test_default_layout_separates_raw_and_processed_data(self):
+        with TemporaryDirectory() as temp_dir:
+            downloader = ArXivDownloader(data_dir=temp_dir)
+
+            self.assertEqual(downloader.raw_dir, Path(temp_dir) / "raw")
+            self.assertEqual(downloader.processed_dir, Path(temp_dir) / "processed")
+            self.assertEqual(
+                downloader.metadata_file,
+                Path(temp_dir) / "processed" / "papers_metadata.json",
+            )
+
+    @patch("src.services.ingestion.downloader.urllib.request.urlopen")
     def test_search_papers_parses_response_and_builds_valid_query(self, mock_urlopen):
         mock_urlopen.return_value.read.return_value = b"""
         <feed xmlns="http://www.w3.org/2005/Atom">

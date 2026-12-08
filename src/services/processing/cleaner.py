@@ -2,7 +2,7 @@ import logging
 import re
 from typing import Optional
 
-logger = logging.getLogger("rag_curator.processing.cleaner")
+logger = logging.getLogger(__name__)
 
 
 class TextPreprocessor:
