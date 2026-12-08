@@ -50,8 +50,8 @@ class ArXivDownloader:
 
     def __init__(
             self,
-            data_dir: str = "data/arxiv",
-            metadata_file: str = "papers_metadata.json",
+            data_dir: str = "data",
+            metadata_file: str = "processed/papers_metadata.json",
             rate_limit: float = MIN_REQUEST_INTERVAL,
             max_results: int = MAX_RESULTS_PER_QUERY,
     ):

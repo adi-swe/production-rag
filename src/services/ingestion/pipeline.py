@@ -12,14 +12,17 @@ from src.repositories.paper import PaperRepository
 from src.schemas.arxiv.paper import ArxivPaper, PaperCreate
 from src.schemas.pdf_parser.models import ArxivMetadata, ParsedPaper, PdfContent
 from src.services.arxiv.client import ArxivClient
-from src.services.opensearch.client import OpenSearchClient
 from src.services.pdf_parser.parser import PDFParserService
 
 logger = logging.getLogger(__name__)
 
 
-class MetadataFetcher:
-    """Service for fetching arXiv papers with PDF processing and database storage."""
+class IngestionPipeline:
+    """Coordinate arXiv fetching, PDF parsing, and persistence.
+
+    Each stage is delegated to an injected service so fetching, parsing, and
+    storage remain independently testable and replaceable.
+    """
 
     def __init__(
         self,
@@ -30,18 +33,16 @@ class MetadataFetcher:
         max_concurrent_parsing: int = 3,
         settings: Optional[Settings] = None,
     ):
-        """Initialize metadata fetcher with services and settings.
+        """Initialize the ingestion coordinator with independent stage services.
 
         :param arxiv_client: Client for arXiv API operations
         :param pdf_parser: Service for parsing PDF documents
-        :param opensearch_client: Optional OpenSearch client for indexing
         :param pdf_cache_dir: Directory for caching downloaded PDFs
         :param max_concurrent_downloads: Maximum concurrent PDF downloads
         :param max_concurrent_parsing: Maximum concurrent PDF parsing operations
         :param settings: Application settings instance
         :type arxiv_client: ArxivClient
         :type pdf_parser: PDFParserService
-        :type opensearch_client: Optional[OpenSearchClient]
         :type pdf_cache_dir: Optional[Path]
         :type max_concurrent_downloads: int
         :type max_concurrent_parsing: int
@@ -402,13 +403,13 @@ class MetadataFetcher:
         return stored_count
 
 
-def make_metadata_fetcher(
+def make_ingestion_pipeline(
     arxiv_client: ArxivClient,
     pdf_parser: PDFParserService,
     pdf_cache_dir: Optional[Path] = None,
     settings: Optional[Settings] = None,
-) -> MetadataFetcher:
-    """Create MetadataFetcher instance with configuration settings.
+) -> IngestionPipeline:
+    """Create a configured modular ingestion pipeline.
 
     :param arxiv_client: Client for arXiv API operations
     :param pdf_parser: Service for parsing PDF documents
@@ -418,15 +419,15 @@ def make_metadata_fetcher(
     :type pdf_parser: PDFParserService
     :type pdf_cache_dir: Optional[Path]
     :type settings: Optional[Settings]
-    :returns: Configured MetadataFetcher instance
-    :rtype: MetadataFetcher
+    :returns: Configured ingestion pipeline
+    :rtype: IngestionPipeline
     """
     from src.config import get_settings
 
     if settings is None:
         settings = get_settings()
 
-    return MetadataFetcher(
+    return IngestionPipeline(
         arxiv_client=arxiv_client,
         pdf_parser=pdf_parser,
         pdf_cache_dir=pdf_cache_dir,
@@ -434,3 +435,8 @@ def make_metadata_fetcher(
         max_concurrent_parsing=settings.arxiv.max_concurrent_parsing,
         settings=settings,
     )
+
+
+# Compatibility aliases for existing notebooks and callers.
+MetadataFetcher = IngestionPipeline
+make_metadata_fetcher = make_ingestion_pipeline

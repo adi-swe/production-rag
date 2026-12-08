@@ -9,7 +9,7 @@ from .strategies.semantic import SemanticChunker
 from .strategies.sentence import SentenceChunker
 
 
-logger = logging.getLogger("rag_curator.processing.chunker")
+logger = logging.getLogger(__name__)
 
 
 class ChunkManager:

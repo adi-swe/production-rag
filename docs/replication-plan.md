@@ -33,11 +33,11 @@ Reusable foundations:
 
 - `src/ingestion/arxiv.py`: arXiv search, pagination, metadata parsing, and download orchestration.
 - `src/ingestion/metadata.py` and `pdf.py`: JSON/CSV metadata persistence and PDF downloading. Downloading is distinct from extracting PDF content.
-- `src/processing/`: `Document`, `DocumentChunk`, preprocessing, a strategy manager, and fixed, recursive, sentence, and semantic chunkers.
+- `src/services/processing/`: `Document`, `DocumentChunk`, preprocessing, a strategy manager, and fixed, recursive, sentence, and semantic chunkers.
 - `notebooks/`: setup, arXiv exploration, and chunking experiments.
 - `src/test/test_arxiv_downloader.py`: two mocked downloader checks.
 
-Existing scaffolds include `src/main.py`, `src/config.py`, database session/factory/adapter modules, and `.env.example`; these still need integration and validation. Missing foundations include project metadata in the empty `pyproject.toml`, services in the empty `compose.yml`, paper models/repositories and migrations, PDF extraction, active API routes, search/indexing services, generation, orchestration, monitoring, and chat interfaces. `src/processing/pipeline.py` is also empty. Existing requirements pin older FastAPI/Pydantic versions than upstream; resolve one coherent dependency set rather than mixing the files.
+Existing scaffolds include `src/main.py`, `src/config.py`, database session/factory/adapter modules, and `.env.example`; these still need integration and validation. The modular coordinator is now `src/services/ingestion/pipeline.py`. Active API routes, end-to-end indexing, generation, orchestration, monitoring, and chat interfaces still need integration and validation.
 
 Issues to address before extending chunking:
 
@@ -47,7 +47,9 @@ Issues to address before extending chunking:
 - Chunk IDs must be globally stable at the indexing boundary; the fixed strategy's per-document integer IDs are insufficient as standalone search document IDs.
 - `docs/flow.md` references a sample metadata JSON file absent from the tracked inventory. Add a small fixture and align the notebook/documentation paths.
 
-The working tree contains the move from `rag_curator/` to `src/` and additional scaffolding. Preserve these changes when implementing this plan. Imports and test patch targets still referring to `rag_curator` must be migrated to `src`.
+Processing and ingestion now live under `src/services/processing/` and
+`src/services/ingestion/`. Keep the ingestion coordinator modular: it delegates
+fetching, parsing, persistence, and later indexing to independently testable services.
 
 ## Proposed package boundaries
 
@@ -96,7 +98,7 @@ compose.yml                 # existing empty file; populate core services
 .env.example                # existing configuration template; align with settings
 ```
 
-This is the target local layout, combining existing files with planned additions. Keep API wiring in `src/main.py`, `src/dependencies.py`, `src/routers/`, and `src/schemas/api/`. Update legacy `rag_curator.*` imports, notebook references, documentation links, and mocked patch targets to `src.*`. Move the existing downloader checks from `src/test/` into `tests/unit/` when establishing test discovery; remove the old test directory only after migration is verified.
+This is the target local layout, combining existing files with planned additions. Keep API wiring in `src/main.py`, `src/dependencies.py`, `src/routers/`, and `src/schemas/api/`. Service code now uses `src.services.*` imports, and tests remain in `src/test/` by project convention.
 
 ## Phase 0 — Reproducible baseline
 
@@ -122,7 +124,7 @@ Acceptance: the API starts against healthy dependencies, migrations work on an e
 
 - [ ] Connect existing arXiv metadata fetching and PDF downloads to the database repository, with explicit date/category limits, request timeouts, retries/backoff, and rate limiting.
 - [ ] Add a Docling parser adapter returning text and optional section/page metadata. Cache parsed output by paper version and parser version.
-- [ ] Implement `src/processing/pipeline.py`: paper → parse → preprocess → chunk → attach provenance. Preserve abstracts as a clearly labeled fallback when full text is unavailable.
+- [ ] Extend `src/services/ingestion/pipeline.py`: paper → parse → preprocess → chunk → attach provenance. Preserve abstracts as a clearly labeled fallback when full text is unavailable.
 - [ ] Record stage status and make failed papers independently retryable. Avoid silently treating partial fetches as completed runs.
 - [ ] Add a bounded CLI command to ingest a small fixture-backed batch before scheduling it.
 

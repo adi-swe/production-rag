@@ -1,0 +1,14 @@
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>http://arxiv.org/abs/2401.00001v2</id>
+    <title>Retrieval
+      for scientific papers</title>
+    <summary>A deterministic abstract about retrieval.</summary>
+    <published>2026-08-01T00:00:00Z</published>
+    <author><name>Alice Author</name></author>
+    <author><name>Bob Author</name></author>
+    <category term="cs.AI" />
+    <category term="cs.CL" />
+    <link type="application/pdf" href="https://arxiv.org/pdf/2401.00001v2" />
+  </entry>
+</feed>
