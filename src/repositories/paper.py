@@ -1,8 +1,9 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Optional
 from uuid import UUID
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 from src.models.paper import Paper
 from src.schemas.arxiv.paper import PaperCreate
@@ -13,7 +14,8 @@ class PaperRepository:
         self.session = session
 
     def create(self, paper: PaperCreate) -> Paper:
-        db_paper = Paper(**paper.model_dump())
+        values = self._values(paper)
+        db_paper = Paper(**values)
         self.session.add(db_paper)
         self.session.commit()
         self.session.refresh(db_paper)
@@ -82,14 +84,36 @@ class PaperRepository:
         self.session.refresh(paper)
         return paper
 
+    @staticmethod
+    def _values(paper: PaperCreate) -> dict:
+        values = paper.model_dump(exclude_unset=True)
+        if values.get("pdf_processed"):
+            values.setdefault("processing_stage", "parsed")
+            values.setdefault("processing_error", None)
+        return values
+
     def upsert(self, paper_create: PaperCreate) -> Paper:
-        # Check if paper already exists
+        values = self._values(paper_create)
+        if self.session.get_bind().dialect.name == "postgresql":
+            statement = insert(Paper).values(**values)
+            updates = {
+                name: statement.excluded[name]
+                for name in values
+                if name != "arxiv_id"
+            }
+            updates["updated_at"] = datetime.now(timezone.utc)
+            statement = statement.on_conflict_do_update(
+                index_elements=[Paper.arxiv_id], set_=updates
+            ).returning(Paper)
+            paper = self.session.scalars(
+                statement, execution_options={"populate_existing": True}
+            ).one()
+            self.session.commit()
+            return paper
+
         existing_paper = self.get_by_arxiv_id(paper_create.arxiv_id)
-        if existing_paper:
-            # Update existing paper with new content
-            for key, value in paper_create.model_dump(exclude_unset=True).items():
-                setattr(existing_paper, key, value)
-            return self.update(existing_paper)
-        else:
-            # Create new paper
+        if existing_paper is None:
             return self.create(paper_create)
+        for key, value in values.items():
+            setattr(existing_paper, key, value)
+        return self.update(existing_paper)

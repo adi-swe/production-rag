@@ -1,3 +1,5 @@
+import hashlib
+import json
 from dataclasses import dataclass, field
 from typing import Any, Dict
 
@@ -50,3 +52,8 @@ class DocumentChunk:
             "source": self.source,
             "metadata": self.metadata,
         }
+
+def chunk_identity(document_id: str, strategy: str, start: int, end: int, text: str) -> str:
+    """Identify a chunk by paper version, strategy revision, and exact content span."""
+    key = json.dumps([document_id, strategy, start, end, text], ensure_ascii=False)
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()

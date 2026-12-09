@@ -1,4 +1,4 @@
-from ..document import Document, DocumentChunk
+from ..document import Document, DocumentChunk, chunk_identity
 from .base import ChunkingStrategy
 
 
@@ -15,6 +15,9 @@ class RecursiveChunker(ChunkingStrategy):
     ):
         if chunk_size <= 0:
             raise ValueError("chunk_size must be greater than 0")
+
+        if separators and any(not separator for separator in separators):
+            raise ValueError("separators must be nonempty")
 
         if overlap < 0 or overlap >= chunk_size:
             raise ValueError("overlap must be >= 0 and < chunk_size")
@@ -34,87 +37,34 @@ class RecursiveChunker(ChunkingStrategy):
             document.document_id if isinstance(document, Document) else source or "document"
         )
         metadata = document.metadata.copy() if isinstance(document, Document) else {}
-        source = source or (document.metadata.get("source", "") if isinstance(document, Document) else "")
-
-        pieces = self._recursive_split(text, self.separators)
-        chunks = self._merge_pieces(pieces)
+        source = source or (document.source or document.metadata.get("source", "") if isinstance(document, Document) else "")
 
         result: list[DocumentChunk] = []
-        cursor = 0
-        for index, chunk_text in enumerate(chunks):
-            start_idx = cursor
-            end_idx = start_idx + len(chunk_text)
+        start = 0
+        while start < len(text):
+            end = min(start + self.chunk_size, len(text))
+            if end < len(text):
+                # Search for the highest-priority boundary that advances beyond overlap.
+                for separator in self.separators:
+                    earliest = max(start, start + self.overlap + 1 - len(separator))
+                    boundary = text.rfind(separator, earliest, end)
+                    if boundary != -1:
+                        end = boundary + len(separator)
+                        break
+            chunk_text = text[start:end]
             result.append(
                 DocumentChunk(
-                    chunk_id=f"{document_id}_{index}",
+                    chunk_id=chunk_identity(document_id, "recursive-v1", start, end, chunk_text),
                     document_id=document_id,
-                    chunk_index=index,
+                    chunk_index=len(result),
                     text=chunk_text,
-                    start_idx=start_idx,
-                    end_idx=end_idx,
+                    start_idx=start,
+                    end_idx=end,
                     source=source,
-                    metadata={
-                        **metadata,
-                        "chunk_size": self.chunk_size,
-                        "overlap": self.overlap,
-                    },
+                    metadata={**metadata, "chunk_size": self.chunk_size, "overlap": self.overlap},
                 )
             )
-            cursor = end_idx
+            if end == len(text):
+                break
+            start = end - self.overlap
         return result
-
-    def _recursive_split(self, text: str, separators: list[str]) -> list[str]:
-        if len(text) <= self.chunk_size:
-            return [text.strip()]
-
-        if not separators:
-            return self._split_by_size(text)
-
-        separator = separators[0]
-
-        if separator not in text:
-            return self._recursive_split(text, separators[1:])
-
-        parts = text.split(separator)
-        results: list[str] = []
-
-        for part in parts:
-            part = part.strip()
-            if not part:
-                continue
-
-            if len(part) <= self.chunk_size:
-                results.append(part)
-            else:
-                results.extend(self._recursive_split(part, separators[1:]))
-
-        return results
-
-    def _split_by_size(self, text: str) -> list[str]:
-        return [
-            text[i : i + self.chunk_size]
-            for i in range(0, len(text), self.chunk_size - self.overlap)
-        ]
-
-    def _merge_pieces(self, pieces: list[str]) -> list[str]:
-        chunks: list[str] = []
-        current = ""
-
-        for piece in pieces:
-            if not current:
-                current = piece
-                continue
-
-            candidate = f"{current} {piece}"
-
-            if len(candidate) <= self.chunk_size:
-                current = candidate
-            else:
-                chunks.append(current)
-                overlap_text = current[-self.overlap:] if self.overlap else ""
-                current = f"{overlap_text} {piece}".strip()
-
-        if current:
-            chunks.append(current)
-
-        return chunks

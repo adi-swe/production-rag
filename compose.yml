@@ -347,7 +347,11 @@ services:
       LANGFUSE_INIT_USER_NAME: "Admin User"
       LANGFUSE_INIT_USER_PASSWORD: "admin123"
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:3000/api/public/health || exit 1"]
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://' + require('node:os').hostname() + ':3000/api/public/health').then(r => { if (!r.ok) process.exitCode = 1 }).catch(() => { process.exitCode = 1 })"
       interval: 30s
       timeout: 10s
       retries: 5

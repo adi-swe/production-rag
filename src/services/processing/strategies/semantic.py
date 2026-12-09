@@ -1,7 +1,7 @@
 from collections.abc import Callable
 
-from ..document import Document, DocumentChunk
-from .base import ChunkingStrategy
+from ..document import Document, DocumentChunk, chunk_identity
+from .base import ChunkingStrategy, sentence_spans
 
 
 class SemanticChunker(ChunkingStrategy):
@@ -19,7 +19,7 @@ class SemanticChunker(ChunkingStrategy):
         if not 0 <= similarity_threshold <= 1:
             raise ValueError("similarity_threshold must be between 0 and 1")
 
-        self.embed = embed or (lambda texts: [[1.0, 0.0] for _ in texts])
+        self.embed = embed
         self.similarity_threshold = similarity_threshold
         self.chunk_size = chunk_size
         self.overlap = overlap
@@ -35,44 +35,25 @@ class SemanticChunker(ChunkingStrategy):
             document.document_id if isinstance(document, Document) else source or "document"
         )
         metadata = document.metadata.copy() if isinstance(document, Document) else {}
-        source = source or (document.metadata.get("source", "") if isinstance(document, Document) else "")
+        source = source or (document.source or document.metadata.get("source", "") if isinstance(document, Document) else "")
 
-        sentences = self._split_sentences(text)
-
-        if not sentences:
+        spans = sentence_spans(text)
+        if not spans:
             return []
 
-        if len(sentences) == 1:
-            return [self._create_chunk(document_id, sentences, 0, metadata, source)]
-
-        embeddings = self.embed(sentences)
-        chunks: list[DocumentChunk] = []
-        current = [sentences[0]]
-        chunk_index = 0
-        cursor = 0
-
-        for index in range(1, len(sentences)):
-            similarity = self._cosine_similarity(embeddings[index - 1], embeddings[index])
-
-            if similarity < self.similarity_threshold:
-                chunks.append(self._create_chunk(document_id, current, chunk_index, cursor, metadata, source))
-                chunk_index += 1
-                cursor += len(" ".join(current))
-                current = []
-
-            current.append(sentences[index])
-
-        if current:
-            chunks.append(self._create_chunk(document_id, current, chunk_index, cursor, metadata, source))
-
-        return chunks
-
-    @staticmethod
-    def _split_sentences(text: str) -> list[str]:
-        import re
-
-        sentences = re.split(r"(?<=[.!?])\s+", text)
-        return [sentence.strip() for sentence in sentences if sentence.strip()]
+        boundaries = [0]
+        if self.embed is not None and len(spans) > 1:
+            embeddings = self.embed([text[start:end] for start, end in spans])
+            if len(embeddings) != len(spans) or len({len(v) for v in embeddings}) != 1 or not embeddings[0]:
+                raise ValueError("Expected one equal-sized, nonempty embedding per sentence")
+            for index in range(1, len(spans)):
+                if self._cosine_similarity(embeddings[index - 1], embeddings[index]) < self.similarity_threshold:
+                    boundaries.append(index)
+        boundaries.append(len(spans))
+        return [
+            self._create_chunk(text, document_id, index, spans[first][0], spans[stop - 1][1], metadata, source)
+            for index, (first, stop) in enumerate(zip(boundaries, boundaries[1:]))
+        ]
 
     @staticmethod
     def _cosine_similarity(vector_a: list[float], vector_b: list[float]) -> float:
@@ -87,21 +68,22 @@ class SemanticChunker(ChunkingStrategy):
 
     def _create_chunk(
         self,
+        text: str,
         document_id: str,
-        sentences: list[str],
         chunk_index: int,
         start_idx: int,
+        end_idx: int,
         metadata: dict,
         source: str,
     ) -> DocumentChunk:
-        text = " ".join(sentences)
+        text = text[start_idx:end_idx]
         return DocumentChunk(
-            chunk_id=f"{document_id}_{chunk_index}",
+            chunk_id=chunk_identity(document_id, "semantic-v1", start_idx, end_idx, text),
             document_id=document_id,
             chunk_index=chunk_index,
             text=text,
             start_idx=start_idx,
-            end_idx=start_idx + len(text),
+            end_idx=end_idx,
             source=source,
             metadata={
                 **metadata,

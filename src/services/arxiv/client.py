@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import time
+from tempfile import NamedTemporaryFile
 import xml.etree.ElementTree as ET
 from functools import cached_property
 from pathlib import Path
@@ -21,6 +22,7 @@ class ArxivClient:
     def __init__(self, settings: ArxivSettings):
         self._settings = settings
         self._last_request_time: Optional[float] = None
+        self._request_gate = asyncio.Lock()
 
     @cached_property
     def pdf_cache_dir(self) -> Path:
@@ -52,6 +54,15 @@ class ArxivClient:
     @property
     def search_category(self) -> str:
         return self._settings.search_category
+
+    async def _wait_for_request_slot(self) -> None:
+        """Space request starts across this client's API calls and PDF downloads."""
+        async with self._request_gate:
+            if self._last_request_time is not None:
+                delay = self.rate_limit_delay - (time.monotonic() - self._last_request_time)
+                if delay > 0:
+                    await asyncio.sleep(delay)
+            self._last_request_time = time.monotonic()
 
     async def fetch_papers(
         self,
@@ -105,13 +116,7 @@ class ArxivClient:
             logger.info(f"Fetching {max_results} {self.search_category} papers from arXiv")
 
             # Add rate limiting delay between all requests (arXiv recommends 3 seconds)
-            if self._last_request_time is not None:
-                time_since_last = time.time() - self._last_request_time
-                if time_since_last < self.rate_limit_delay:
-                    sleep_time = self.rate_limit_delay - time_since_last
-                    await asyncio.sleep(sleep_time)
-
-            self._last_request_time = time.time()
+            await self._wait_for_request_slot()
 
             async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
                 response = await client.get(url)
@@ -129,6 +134,8 @@ class ArxivClient:
         except httpx.HTTPStatusError as e:
             logger.error(f"arXiv API HTTP error: {e}")
             raise ArxivAPIException(f"arXiv API returned error {e.response.status_code}: {e}")
+        except ArxivParseError:
+            raise
         except Exception as e:
             logger.error(f"Failed to fetch papers from arXiv: {e}")
             raise ArxivAPIException(f"Unexpected error fetching papers from arXiv: {e}")
@@ -180,13 +187,7 @@ class ArxivClient:
 
         try:
             # Add rate limiting delay between all requests (arXiv recommends 3 seconds)
-            if self._last_request_time is not None:
-                time_since_last = time.time() - self._last_request_time
-                if time_since_last < self.rate_limit_delay:
-                    sleep_time = self.rate_limit_delay - time_since_last
-                    await asyncio.sleep(sleep_time)
-
-            self._last_request_time = time.time()
+            await self._wait_for_request_slot()
 
             async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
                 response = await client.get(url)
@@ -204,6 +205,8 @@ class ArxivClient:
         except httpx.HTTPStatusError as e:
             logger.error(f"arXiv API HTTP error: {e}")
             raise ArxivAPIException(f"arXiv API returned error {e.response.status_code}: {e}")
+        except ArxivParseError:
+            raise
         except Exception as e:
             logger.error(f"Failed to fetch papers from arXiv: {e}")
             raise ArxivAPIException(f"Unexpected error fetching papers from arXiv: {e}")
@@ -226,7 +229,8 @@ class ArxivClient:
         url = f"{self.base_url}?{urlencode(params, quote_via=quote, safe=safe)}"
 
         try:
-            async with httpx.AsyncClient() as client:
+            await self._wait_for_request_slot()
+            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
                 response = await client.get(url)
                 response.raise_for_status()
                 xml_data = response.text
@@ -245,6 +249,8 @@ class ArxivClient:
         except httpx.HTTPStatusError as e:
             logger.error(f"arXiv API HTTP error for paper {arxiv_id}: {e}")
             raise ArxivAPIException(f"arXiv API returned error {e.response.status_code} for paper {arxiv_id}: {e}")
+        except ArxivParseError:
+            raise
         except Exception as e:
             logger.error(f"Failed to fetch paper {arxiv_id} from arXiv: {e}")
             raise ArxivAPIException(f"Unexpected error fetching paper {arxiv_id} from arXiv: {e}")
@@ -450,17 +456,19 @@ class ArxivClient:
 
         logger.info(f"Downloading PDF from {url}")
 
-        # Respect rate limits
-        await asyncio.sleep(self.rate_limit_delay)
-
         for attempt in range(max_retries):
+            temporary_path = None
             try:
-                async with httpx.AsyncClient(timeout=float(self.timeout_seconds)) as client:
+                await self._wait_for_request_slot()
+                async with httpx.AsyncClient(timeout=float(self.timeout_seconds), follow_redirects=True) as client:
                     async with client.stream("GET", url) as response:
                         response.raise_for_status()
-                        with open(path, "wb") as f:
+                        with NamedTemporaryFile(dir=path.parent, suffix=".part", delete=False) as f:
+                            temporary_path = Path(f.name)
                             async for chunk in response.aiter_bytes():
                                 f.write(chunk)
+                # Publish only a complete transfer, without destroying an older cache.
+                temporary_path.replace(path)
                 logger.info(f"Successfully downloaded to {path.name}")
                 return True
 
@@ -486,8 +494,9 @@ class ArxivClient:
                 logger.error(f"Unexpected download error: {e}")
                 raise PDFDownloadException(f"Unexpected error during PDF download: {e}")
 
-        # Clean up partial download
-        if path.exists():
-            path.unlink()
+            finally:
+                # Also runs on cancellation and before another retry.
+                if temporary_path is not None:
+                    temporary_path.unlink(missing_ok=True)
 
         return False

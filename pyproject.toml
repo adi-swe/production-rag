@@ -13,6 +13,8 @@ dependencies = [
     "psycopg2-binary>=2.9,<3",
     "requests>=2.32,<3",
     "docling>=2,<3",
+    "torch>=2.2,<3",
+    "torchvision>=0.17,<1",
     "pypdfium2>=4,<6",
     "python-dateutil>=2.9,<3",
     "opensearch-py>=2.4,<4",
@@ -34,3 +36,13 @@ package = false
 pythonpath = ["."]
 testpaths = ["src/test"]
 asyncio_default_fixture_loop_scope = "function"
+
+# Local containers run on CPU; avoid pulling CUDA libraries into the API image.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+torchvision = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

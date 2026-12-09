@@ -119,7 +119,9 @@ class IngestionPipeline:
             # Step 3: Store to database if requested
             if store_to_db and db_session:
                 logger.info("Step 3: Storing papers to database...")
-                stored_count = self._store_papers_to_db(papers, pdf_results.get("parsed_papers", {}), db_session)
+                stored_count = self._store_papers_to_db(
+                    papers, pdf_results.get("parsed_papers", {}), db_session, results["errors"]
+                )
                 results["papers_stored"] = stored_count
             elif store_to_db:
                 logger.warning("Database storage requested but no session provided")
@@ -285,7 +287,9 @@ class IngestionPipeline:
                     )
 
                     # Combine into ParsedPaper
-                    parsed_paper = ParsedPaper(arxiv_metadata=arxiv_metadata, pdf_content=pdf_content)
+                    parsed_paper = ParsedPaper(
+                        arxiv_metadata=arxiv_metadata, pdf_content=pdf_content, pdf_path=str(pdf_path)
+                    )
                     logger.debug(f"Parse complete: {paper.arxiv_id} - {len(pdf_content.raw_text)} chars extracted")
                 else:
                     # PDF parsing failed, but this is not critical - we can continue with metadata only
@@ -321,6 +325,7 @@ class IngestionPipeline:
                 "parser_used": pdf_content.parser_used.value if pdf_content.parser_used else None,
                 "parser_metadata": pdf_content.metadata or {},
                 "pdf_processed": True,
+                **({"pdf_path": parsed_paper.pdf_path} if parsed_paper.pdf_path else {}),
                 "pdf_processing_date": datetime.now(),
             }
         except Exception as e:
@@ -332,6 +337,7 @@ class IngestionPipeline:
         papers: List[ArxivPaper],
         parsed_papers: Dict[str, ParsedPaper],
         db_session: Session,
+        errors: Optional[List[str]] = None,
     ) -> int:
         """
         Store papers and parsed content to database with comprehensive content storage.
@@ -369,15 +375,16 @@ class IngestionPipeline:
                 # Add parsed content if available
                 if parsed_paper:
                     parsed_content = self._serialize_parsed_content(parsed_paper)
+                    if not parsed_content.get("pdf_processed"):
+                        raise ValueError(f"Invalid parsed content: {parsed_content}")
                     paper_data.update(parsed_content)
                     logger.debug(
                         f"Storing paper {paper.arxiv_id} with parsed content ({len(parsed_content.get('raw_text', '')) if parsed_content.get('raw_text') else 0} chars)"
                     )
                 else:
                     # No parsed content - just store metadata
-                    paper_data.update(
-                        {"pdf_processed": False, "parser_metadata": {"note": "PDF processing not available or failed"}}
-                    )
+                    # Omit PDF fields: metadata-only reruns must preserve existing content.
+                    # New records receive the model's unprocessed defaults.
                     logger.debug(f"Storing paper {paper.arxiv_id} with metadata only")
 
                 paper_create = PaperCreate(**paper_data)
@@ -389,16 +396,15 @@ class IngestionPipeline:
                     logger.debug(f"Stored paper {paper.arxiv_id} to database ({content_info})")
 
             except Exception as e:
-                logger.error(f"Failed to store paper {paper.arxiv_id}: {e}")
+                # Repository upserts commit each paper independently. Recover the
+                # session so a failed paper does not poison subsequent writes.
+                db_session.rollback()
+                message = f"Failed to store paper {paper.arxiv_id}: {e}"
+                logger.error(message)
+                if errors is not None:
+                    errors.append(message)
 
-        # Commit all changes
-        try:
-            db_session.commit()
-            logger.info(f"Committed {stored_count} papers to database with full content storage")
-        except Exception as e:
-            logger.error(f"Failed to commit papers to database: {e}")
-            db_session.rollback()
-            stored_count = 0
+        logger.info("Committed %d papers to database", stored_count)
 
         return stored_count
 

@@ -1,9 +1,11 @@
 """Unified OpenSearch client supporting both simple BM25 and hybrid search."""
 
 import logging
+from copy import deepcopy
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote, urlsplit
 
-from opensearchpy import OpenSearch
+from opensearchpy import NotFoundError, OpenSearch
 from src.config import Settings
 
 from .index_config_hybrid import ARXIV_PAPERS_CHUNKS_MAPPING, HYBRID_RRF_PIPELINE
@@ -22,12 +24,12 @@ class OpenSearchClient:
 
         self.client = OpenSearch(
             hosts=[host],
-            use_ssl=False,
-            verify_certs=False,
-            ssl_show_warn=False,
+            use_ssl=urlsplit(host).scheme == "https",
+            verify_certs=True,
+            ca_certs=settings.opensearch.ca_certs,
         )
 
-        logger.info(f"OpenSearch client initialized with host: {host}")
+        logger.info("OpenSearch client initialized")
 
     def health_check(self) -> bool:
         """Check if OpenSearch cluster is healthy."""
@@ -78,10 +80,22 @@ class OpenSearchClient:
                 logger.info(f"Deleted existing hybrid index: {self.index_name}")
 
             if not self.client.indices.exists(index=self.index_name):
-                self.client.indices.create(index=self.index_name, body=ARXIV_PAPERS_CHUNKS_MAPPING)
+                mapping = deepcopy(ARXIV_PAPERS_CHUNKS_MAPPING)
+                vector = mapping["mappings"]["properties"]["embedding"]
+                vector["dimension"] = self.settings.opensearch.vector_dimension
+                space_type = self.settings.opensearch.vector_space_type
+                vector["method"]["space_type"] = space_type
+                mapping["settings"]["index.knn.space_type"] = space_type
+                self.client.indices.create(index=self.index_name, body=mapping)
                 logger.info(f"Created hybrid index: {self.index_name}")
                 return True
 
+            mappings = self.client.indices.get_mapping(index=self.index_name)
+            existing = mappings[self.index_name]["mappings"]["properties"]
+            properties = ARXIV_PAPERS_CHUNKS_MAPPING["mappings"]["properties"]
+            additions = {name: properties[name] for name in ("source", "metadata") if name not in existing}
+            if additions:
+                self.client.indices.put_mapping(index=self.index_name, body={"properties": additions})
             logger.info(f"Hybrid index already exists: {self.index_name}")
             return False
 
@@ -100,36 +114,21 @@ class OpenSearchClient:
         :param force: If True, recreate pipeline even if it exists
         :returns: True if created, False if already exists
         """
+        pipeline_id = self.settings.opensearch.rrf_pipeline_name
+        path = f"/_search/pipeline/{quote(pipeline_id, safe='')}"
         try:
-            pipeline_id = HYBRID_RRF_PIPELINE["id"]
-
-            if force:
-                try:
-                    self.client.ingest.get_pipeline(id=pipeline_id)
-                    self.client.ingest.delete_pipeline(id=pipeline_id)
-                    logger.info(f"Deleted existing RRF pipeline: {pipeline_id}")
-                except Exception:
-                    pass
-
-            try:
-                self.client.ingest.get_pipeline(id=pipeline_id)
-                logger.info(f"RRF pipeline already exists: {pipeline_id}")
+            self.client.transport.perform_request("GET", path)
+        except NotFoundError:
+            pass
+        else:
+            if not force:
                 return False
-            except Exception:
-                pass
-            pipeline_body = {
-                "description": HYBRID_RRF_PIPELINE["description"],
-                "phase_results_processors": HYBRID_RRF_PIPELINE["phase_results_processors"],
-            }
 
-            self.client.transport.perform_request("PUT", f"/_search/pipeline/{pipeline_id}", body=pipeline_body)
-
-            logger.info(f"Created RRF search pipeline: {pipeline_id}")
-            return True
-
-        except Exception as e:
-            logger.error(f"Error creating RRF pipeline: {e}")
-            raise
+        # PUT replaces an existing search pipeline without a deletion window.
+        body = {key: value for key, value in HYBRID_RRF_PIPELINE.items() if key != "id"}
+        self.client.transport.perform_request("PUT", path, body=body)
+        logger.info("Configured RRF search pipeline: %s", pipeline_id)
+        return True
 
     def search_papers(
         self, query: str, size: int = 10, from_: int = 0, categories: Optional[List[str]] = None, latest: bool = True
@@ -194,13 +193,16 @@ class OpenSearchClient:
         :param query: Text query for search
         :param query_embedding: Optional embedding for vector/hybrid search
         :param size: Number of results to return
-        :param from_: Offset for pagination
+        :param from_: Offset within the configured hybrid pagination depth
         :param categories: Optional category filter
         :param latest: Sort by date instead of relevance
         :param use_hybrid: If True and embedding provided, use hybrid search
         :param min_score: Minimum score threshold
         :returns: Search results
         """
+        if query_embedding and use_hybrid:
+            self._validate_hybrid_page(size, from_)
+
         try:
             # If no embedding provided or hybrid disabled, use BM25 only
             if not query_embedding or not use_hybrid:
@@ -208,7 +210,8 @@ class OpenSearchClient:
 
             # Use native OpenSearch hybrid search with RRF pipeline
             return self._search_hybrid_native(
-                query=query, query_embedding=query_embedding, size=size, categories=categories, min_score=min_score
+                query=query, query_embedding=query_embedding, size=size, categories=categories,
+                min_score=min_score, from_=from_, latest=latest,
             )
 
         except Exception as e:
@@ -246,35 +249,53 @@ class OpenSearchClient:
         logger.info(f"BM25 search for '{query[:50]}...' returned {results['total']} results")
         return results
 
+    def _validate_hybrid_page(self, size: int, from_: int) -> None:
+        depth = self.settings.opensearch.hybrid_search_pagination_depth
+        if size < 1 or from_ < 0 or from_ + size > depth:
+            raise ValueError(f"Hybrid page must fall within the first {depth} results")
+
     def _search_hybrid_native(
-        self, query: str, query_embedding: List[float], size: int, categories: Optional[List[str]], min_score: float
+        self,
+        query: str,
+        query_embedding: List[float],
+        size: int,
+        categories: Optional[List[str]],
+        min_score: float,
+        from_: int = 0,
+        latest: bool = False,
     ) -> Dict[str, Any]:
         """Native OpenSearch hybrid search with RRF pipeline."""
-        builder = QueryBuilder(
-            query=query, size=size * 2, from_=0, categories=categories, latest_papers=False, search_chunks=True
-        )
-        bm25_search_body = builder.build()
+        depth = self.settings.opensearch.hybrid_search_pagination_depth
+        search_body = QueryBuilder(
+            query=query, size=size, from_=from_, categories=categories,
+            latest_papers=latest, search_chunks=True,
+        ).build()
+        if latest:
+            # Hybrid field sorting cannot be combined with an explicit _score sort.
+            search_body["sort"] = [{"published_date": {"order": "desc"}}, {"chunk_id": {"order": "asc"}}]
+        else:
+            search_body.pop("sort", None)
 
-        bm25_query = bm25_search_body["query"]
-
-        hybrid_query = {"hybrid": {"queries": [bm25_query, {"knn": {"embedding": {"vector": query_embedding, "k": size * 2}}}]}}
-
-        search_body = {
-            "size": size,
-            "query": hybrid_query,
-            "_source": bm25_search_body["_source"],
-            "highlight": bm25_search_body["highlight"],
+        # Keep candidate depth constant across pages so RRF ranks remain comparable.
+        k = min(depth * self.settings.opensearch.hybrid_search_size_multiplier, 10000)
+        vector_query = {"knn": {"embedding": {"vector": query_embedding, "k": k}}}
+        if categories:
+            vector_query = {
+                "bool": {"must": [vector_query], "filter": [{"terms": {"categories": categories}}]}
+            }
+        search_body["query"] = {
+            "hybrid": {"queries": [search_body["query"], vector_query], "pagination_depth": depth}
         }
 
         # Execute search with RRF pipeline
         response = self.client.search(
-            index=self.index_name, body=search_body, params={"search_pipeline": HYBRID_RRF_PIPELINE["id"]}
+            index=self.index_name, body=search_body, params={"search_pipeline": self.settings.opensearch.rrf_pipeline_name}
         )
 
         results = {"total": response["hits"]["total"]["value"], "hits": []}
 
         for hit in response["hits"]["hits"]:
-            if hit["_score"] < min_score:
+            if min_score > 0 and (hit["_score"] or 0) < min_score:
                 continue
 
             chunk = hit["_source"]
@@ -286,7 +307,6 @@ class OpenSearchClient:
 
             results["hits"].append(chunk)
 
-        results["total"] = len(results["hits"])
         logger.info(f"Native hybrid search for '{query[:50]}...' returned {results['total']} results")
         return results
 
@@ -299,9 +319,30 @@ class OpenSearchClient:
         min_score: float = 0.0,
     ) -> Dict[str, Any]:
         """Hybrid search combining BM25 and vector similarity using native RRF."""
+        self._validate_hybrid_page(size, 0)
         return self._search_hybrid_native(
             query=query, query_embedding=query_embedding, size=size, categories=categories, min_score=min_score
         )
+
+    @staticmethod
+    def _index_document(chunk_data: Dict[str, Any], embedding: List[float]) -> Dict[str, Any]:
+        """Translate DocumentChunk serialization to the strict index schema."""
+        document = chunk_data.copy()
+        for source, target in (
+            ("document_id", "arxiv_id"), ("text", "chunk_text"),
+            ("start_idx", "start_char"), ("end_idx", "end_char"),
+        ):
+            if source in document:
+                document.setdefault(target, document.pop(source))
+
+        metadata = document.get("metadata") or {}
+        for field in ("title", "authors", "abstract", "categories", "published_date", "section_title", "paper_id"):
+            if field in metadata:
+                document.setdefault(field, metadata[field])
+        if "chunk_text" in document:
+            document.setdefault("chunk_word_count", len(document["chunk_text"].split()))
+        document["embedding"] = embedding
+        return document
 
     def index_chunk(self, chunk_data: Dict[str, Any], embedding: List[float]) -> bool:
         """Index a single chunk with its embedding.
@@ -311,9 +352,12 @@ class OpenSearchClient:
         :returns: True if successful
         """
         try:
-            chunk_data["embedding"] = embedding
-
-            response = self.client.index(index=self.index_name, body=chunk_data, refresh=True)
+            document = self._index_document(chunk_data, embedding)
+            chunk_id = document.get("chunk_id")
+            response = self.client.index(
+                index=self.index_name, body=document,
+                id=chunk_id if isinstance(chunk_id, str) and chunk_id else None, refresh=True,
+            )
 
             return response["result"] in ["created", "updated"]
 
@@ -332,13 +376,14 @@ class OpenSearchClient:
         try:
             actions = []
             for chunk in chunks:
-                chunk_data = chunk["chunk_data"].copy()
-                chunk_data["embedding"] = chunk["embedding"]
-
-                action = {"_index": self.index_name, "_source": chunk_data}
+                document = self._index_document(chunk["chunk_data"], chunk["embedding"])
+                action = {"_index": self.index_name, "_source": document}
+                chunk_id = document.get("chunk_id")
+                if isinstance(chunk_id, str) and chunk_id:
+                    action["_id"] = chunk_id
                 actions.append(action)
 
-            success, failed = helpers.bulk(self.client, actions, refresh=True)
+            success, failed = helpers.bulk(self.client, actions, refresh=True, raise_on_error=False)
 
             logger.info(f"Bulk indexed {success} chunks, {len(failed)} failed")
             return {"success": success, "failed": len(failed)}

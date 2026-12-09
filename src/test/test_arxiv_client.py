@@ -72,3 +72,47 @@ def test_entry_without_identity_is_skipped(client, feed):
     broken_entry = "<entry><title>Missing ID</title></entry>"
     feed = feed.replace("</feed>", broken_entry + "</feed>")
     assert len(client._parse_response(feed)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method, args", [
+    ("fetch_papers", ()),
+    ("fetch_papers_with_query", ("cat:cs.AI",)),
+    ("fetch_paper_by_id", ("2401.00001",)),
+])
+async def test_public_fetch_preserves_parse_error_and_uses_configured_timeout(client, method, args):
+    response = httpx.Response(200, text="<feed>", request=httpx.Request("GET", client.base_url))
+    with patch("src.services.arxiv.client.httpx.AsyncClient") as factory:
+        factory.return_value.__aenter__.return_value.get = AsyncMock(return_value=response)
+        with pytest.raises(ArxivParseError):
+            await getattr(client, method)(*args)
+        factory.assert_called_once_with(timeout=client.timeout_seconds)
+
+
+@pytest.mark.asyncio
+async def test_api_and_pdf_requests_share_the_same_rate_limit(tmp_path, monkeypatch, feed):
+    import asyncio
+    from time import monotonic
+
+    interval = 0.025
+    client = ArxivClient(ArxivSettings(
+        _env_file=None, pdf_cache_dir=str(tmp_path), rate_limit_delay=interval,
+    ))
+    request_times = []
+
+    async def respond(request):
+        request_times.append(monotonic())
+        if request.url.path == "/api/query":
+            return httpx.Response(200, text=feed)
+        return httpx.Response(200, content=b"%PDF-fixture")
+
+    transport = httpx.MockTransport(respond)
+    async_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: async_client(transport=transport, **kwargs))
+    await asyncio.gather(
+        client.fetch_papers(),
+        client._download_with_retry("https://arxiv.org/pdf/1", tmp_path / "1.pdf"),
+        client._download_with_retry("https://arxiv.org/pdf/2", tmp_path / "2.pdf"),
+    )
+    assert len(request_times) == 3
+    assert all(next_ - previous >= interval - 0.002 for previous, next_ in zip(request_times, request_times[1:]))
