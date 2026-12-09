@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from typing import List, Optional
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 from src.models.paper import Paper
@@ -24,6 +24,14 @@ class PaperRepository:
     def get_by_arxiv_id(self, arxiv_id: str) -> Optional[Paper]:
         stmt = select(Paper).where(Paper.arxiv_id == arxiv_id)
         return self.session.scalar(stmt)
+
+    def get_processed_arxiv_ids(self, arxiv_ids: list[str]) -> set[str]:
+        if not arxiv_ids:
+            return set()
+        statement = select(Paper.arxiv_id).where(
+            Paper.arxiv_id.in_(arxiv_ids), Paper.pdf_processed.is_(True)
+        )
+        return set(self.session.scalars(statement))
 
     def get_by_id(self, paper_id: UUID) -> Optional[Paper]:
         stmt = select(Paper).where(Paper.id == paper_id)
@@ -94,6 +102,10 @@ class PaperRepository:
 
     def upsert(self, paper_create: PaperCreate) -> Paper:
         values = self._values(paper_create)
+        # A late failure can race with a successful attempt in another worker.
+        # Preserve the successful PDF state when upserting that failure.
+        failure_fields = ("processing_stage", "processing_error", "pdf_path")
+        is_failure = values.get("processing_stage") == "failed"
         if self.session.get_bind().dialect.name == "postgresql":
             statement = insert(Paper).values(**values)
             updates = {
@@ -101,6 +113,10 @@ class PaperRepository:
                 for name in values
                 if name != "arxiv_id"
             }
+            if is_failure:
+                for name in failure_fields:
+                    if name in updates:
+                        updates[name] = case((Paper.pdf_processed.is_(True), getattr(Paper, name)), else_=updates[name])
             updates["updated_at"] = datetime.now(timezone.utc)
             statement = statement.on_conflict_do_update(
                 index_elements=[Paper.arxiv_id], set_=updates
@@ -115,5 +131,7 @@ class PaperRepository:
         if existing_paper is None:
             return self.create(paper_create)
         for key, value in values.items():
+            if is_failure and existing_paper.pdf_processed and key in failure_fields:
+                continue
             setattr(existing_paper, key, value)
         return self.update(existing_paper)
