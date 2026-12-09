@@ -81,6 +81,31 @@ docker compose down
 
 Docker keeps database data in its named volume for the next startup.
 
+## Ingest a bounded arXiv batch
+
+With PostgreSQL running and migrations applied, run ingestion from the project
+root. The CLI accepts at most 20 papers. Pin both dates when you want to retry
+the same selection.
+
+```bash
+uv run python -m src.services.ingestion \
+  --category cs.IR --from-date 2026-12-01 --to-date 2026-12-02 \
+  --limit 10 --chunks-out data/chunks.jsonl
+```
+
+The example writes JSON Lines to `data/chunks.jsonl`. Create the parent directory
+first if you use a custom path. Each chunk carries its versioned arXiv ID,
+source URL, cleaned-text offsets, and a `content_kind` of `pdf` or `abstract`.
+Use `--metadata-only` for a run that saves metadata and prepares chunks from
+abstracts without downloading PDFs.
+
+Rerunning the same selection reuses parsed text from PostgreSQL when the paper
+version and Docling version and options match. Errors leave metadata in the
+database and are reported in the JSON summary. The command exits with status
+1 if any paper or feed entry failed, even when it saved other papers and wrote
+fallback chunks. Check the parser page and file-size limits in `.env.example`
+before retrying a PDF that exceeds either bound.
+
 ## Application CI
 
 The [Application CI workflow](.github/workflows/application-ci.yml) runs for

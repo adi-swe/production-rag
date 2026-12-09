@@ -14,7 +14,7 @@ from src.services.arxiv.client import ArxivClient
 def client(tmp_path):
     return ArxivClient(ArxivSettings(
         _env_file=None, pdf_cache_dir=str(tmp_path / "pdfs"),
-        rate_limit_delay=0, search_category="cs.AI",
+        rate_limit_delay=0, download_retry_delay_base=0, search_category="cs.AI",
     ))
 
 
@@ -116,3 +116,34 @@ async def test_api_and_pdf_requests_share_the_same_rate_limit(tmp_path, monkeypa
     )
     assert len(request_times) == 3
     assert all(next_ - previous >= interval - 0.002 for previous, next_ in zip(request_times, request_times[1:]))
+
+
+def test_feed_reports_malformed_entries_and_short_pages(client, feed):
+    partial = feed.replace(
+        "</feed>",
+        """<opensearch:totalResults xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">4</opensearch:totalResults>
+        <entry><title>Malformed fixture</title></entry></feed>""",
+    )
+    papers = client._parse_response(partial, limit=3)
+    assert len(papers) == 1
+    assert papers.errors == [
+        "Incomplete arXiv page: received 2 of 3 entries",
+        "Malformed arXiv metadata entry 2",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_fetch_retries_transient_error_but_not_invalid_request(client, feed):
+    transient = httpx.Response(503, request=httpx.Request("GET", client.base_url))
+    invalid = httpx.Response(400, request=httpx.Request("GET", client.base_url))
+    ok = httpx.Response(200, text=feed, request=httpx.Request("GET", client.base_url))
+    with patch("src.services.arxiv.client.httpx.AsyncClient") as factory:
+        get = factory.return_value.__aenter__.return_value.get = AsyncMock(side_effect=[transient, ok])
+        assert len(await client.fetch_papers()) == 1
+        assert get.await_count == 2
+
+        get.reset_mock()
+        get.side_effect = [invalid, ok]
+        with pytest.raises(ArxivAPIException, match="400"):
+            await client.fetch_papers()
+        assert get.await_count == 1

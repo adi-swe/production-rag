@@ -5,6 +5,7 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 from typing import Any, Dict, List, Optional
 
 from dateutil import parser as date_parser
@@ -16,6 +17,8 @@ from src.schemas.arxiv.paper import ArxivPaper, PaperCreate
 from src.schemas.pdf_parser.models import ArxivMetadata, ParsedPaper
 from src.services.arxiv.client import ArxivClient
 from src.services.pdf_parser.parser import PDFParserService
+from src.services.processing.chunker import ChunkManager
+from src.services.processing.document import DocumentChunk
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +40,7 @@ class IngestionPipeline:
     def __init__(
         self,
         arxiv_client: ArxivClient,
-        pdf_parser: PDFParserService,
+        pdf_parser: PDFParserService | None,
         pdf_cache_dir: Optional[Path] = None,
         max_concurrent_downloads: int = 5,
         max_concurrent_parsing: int = 3,
@@ -75,6 +78,8 @@ class IngestionPipeline:
         process_pdfs: bool = True,
         store_to_db: bool = True,
         db_session: Optional[Session] = None,
+        *,
+        include_chunks: bool = False,
     ) -> Dict[str, Any]:
         """Fetch papers from arXiv, process PDFs, and store to database.
 
@@ -84,6 +89,7 @@ class IngestionPipeline:
         :param process_pdfs: Whether to download and parse PDFs
         :param store_to_db: Whether to store results in database
         :param db_session: Database session (required if store_to_db=True)
+        :param include_chunks: Include prepared chunks for the selected papers
         :type max_results: Optional[int]
         :type from_date: Optional[str]
         :type to_date: Optional[str]
@@ -105,14 +111,21 @@ class IngestionPipeline:
             "processing_time": 0,
         }
 
+        prepared = {}
+        if include_chunks:
+            results["chunks"] = []
+        parser_version = getattr(self.pdf_parser, "cache_version", None)
         start_time = datetime.now()
 
         try:
+            if process_pdfs and self.pdf_parser is None:
+                raise ValueError("A PDF parser is required when process_pdfs is enabled")
             # Step 1: Fetch paper metadata from arXiv
             papers = await self.arxiv_client.fetch_papers(
                 max_results=max_results, from_date=from_date, to_date=to_date, sort_by="submittedDate", sort_order="descending"
             )
 
+            results["errors"].extend(getattr(papers, "errors", ()))
             results["papers_fetched"] = len(papers)
 
             if not papers:
@@ -130,12 +143,16 @@ class IngestionPipeline:
                     results["papers_stored"] = self._store_papers_to_db(papers, {}, session, results["errors"])
             else:
                 completed = (
-                    PaperRepository(session).get_processed_arxiv_ids([paper.arxiv_id for paper in papers])
+                    PaperRepository(session).get_processed_arxiv_ids(
+                        [paper.arxiv_id for paper in papers], parser_version
+                    )
                     if session is not None else set()
                 )
                 skipped = [paper for paper in papers if paper.arxiv_id in completed]
                 pending = [paper for paper in papers if paper.arxiv_id not in completed]
                 results["pdfs_skipped"] = len(skipped)
+                if session is not None and include_chunks:
+                    prepared.update(PaperRepository(session).get_parsed_texts(completed))
                 if session is not None and skipped:
                     results["papers_stored"] = self._store_papers_to_db(skipped, {}, session, results["errors"])
 
@@ -143,6 +160,8 @@ class IngestionPipeline:
                     async for paper, attempt in attempts:
                         results["pdfs_downloaded"] += int(attempt.path is not None)
                         results["pdfs_parsed"] += int(attempt.parsed is not None)
+                        if include_chunks and attempt.parsed and attempt.parsed.pdf_content:
+                            prepared[paper.arxiv_id] = attempt.parsed.pdf_content.raw_text
                         if attempt.error:
                             results["errors"].append(f"{paper.arxiv_id}: {attempt.error}")
                         if session is not None:
@@ -150,6 +169,12 @@ class IngestionPipeline:
                             results["papers_stored"] += self._store_papers_to_db(
                                 [paper], parsed, session, results["errors"], attempt=attempt
                             )
+
+            if include_chunks:
+                manager = ChunkManager()
+                for paper in papers:
+                    chunks = self._prepare_chunks(manager, paper, prepared.get(paper.arxiv_id), parser_version)
+                    results["chunks"].extend(chunk.to_dict() for chunk in chunks)
 
             # Calculate total processing time
             processing_time = (datetime.now() - start_time).total_seconds()
@@ -173,6 +198,35 @@ class IngestionPipeline:
             logger.error(f"Pipeline error: {e}")
             results["errors"].append(f"Pipeline error: {str(e)}")
             raise PipelineException(f"Pipeline execution failed: {e}") from e
+
+    @staticmethod
+    def _prepare_chunks(
+        manager: ChunkManager, paper: ArxivPaper, raw_text: str | None, parser_version: str | None
+    ) -> list[DocumentChunk]:
+        source_text = manager.preprocess_text(raw_text) if raw_text else ""
+        kind = "pdf" if source_text else "abstract"
+        if not source_text:
+            source_text = manager.preprocess_text(paper.abstract)
+        url = f"https://arxiv.org/abs/{quote(paper.arxiv_id, safe='/')}"
+        metadata = {
+            "arxiv_id": paper.arxiv_id,
+            "title": paper.title,
+            "abstract": paper.abstract,
+            "authors": paper.authors,
+            "categories": paper.categories,
+            "published_date": paper.published_date,
+            "source_url": url,
+            "content_kind": kind,
+            "offset_basis": "cleaned_text",
+        }
+        if kind == "pdf" and parser_version:
+            metadata["parser_version"] = parser_version
+        chunks = manager.chunk(source_text, strategy="recursive", chunk_size=1200, overlap=120,
+                               source=paper.arxiv_id, preprocess=False)
+        for chunk in chunks:
+            chunk.source = url
+            chunk.metadata.update(metadata)
+        return chunks
 
     async def _process_pdfs_batch(
         self, papers: List[ArxivPaper]
@@ -231,7 +285,7 @@ class IngestionPipeline:
             pdf_content = parsed_paper.pdf_content
 
             # Serialize sections
-            sections = [{"title": section.title, "content": section.content} for section in pdf_content.sections]
+            sections = [section.model_dump(exclude_none=True) for section in pdf_content.sections]
 
             # Serialize references
             references = list(pdf_content.references)  #
@@ -241,7 +295,10 @@ class IngestionPipeline:
                 "sections": sections,
                 "references": references,
                 "parser_used": pdf_content.parser_used.value if pdf_content.parser_used else None,
-                "parser_metadata": pdf_content.metadata or {},
+                "parser_metadata": {
+                    **pdf_content.metadata,
+                    **({"parser_version": self.pdf_parser.cache_version} if getattr(self.pdf_parser, "cache_version", None) else {}),
+                },
                 "pdf_processed": True,
                 **({"pdf_path": parsed_paper.pdf_path} if parsed_paper.pdf_path else {}),
                 "pdf_processing_date": datetime.now(),
@@ -331,7 +388,7 @@ class IngestionPipeline:
 
 def make_ingestion_pipeline(
     arxiv_client: ArxivClient,
-    pdf_parser: PDFParserService,
+    pdf_parser: PDFParserService | None,
     pdf_cache_dir: Optional[Path] = None,
     settings: Optional[Settings] = None,
 ) -> IngestionPipeline:

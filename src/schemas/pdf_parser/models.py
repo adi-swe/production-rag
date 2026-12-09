@@ -16,6 +16,7 @@ class PaperSection(BaseModel):
     title: str = Field(..., description="Section title")
     content: str = Field(..., description="Section content")
     level: int = Field(default=1, description="Section hierarchy level")
+    page_numbers: List[int] = Field(default_factory=list, description="Source PDF pages when available")
 
 
 class PaperFigure(BaseModel):

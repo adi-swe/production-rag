@@ -293,3 +293,48 @@ def test_late_failure_preserves_successful_processing_state(session):
     assert saved.pdf_processed and saved.raw_text == "Saved"
     assert saved.processing_stage == "parsed" and saved.processing_error is None
     assert saved.pdf_path == "original.pdf"
+
+
+@pytest.mark.asyncio
+async def test_versioned_pdf_cache_preserves_chunk_provenance(session, tmp_path):
+    from src.schemas.pdf_parser.models import ParserType, PdfContent
+    from src.services.arxiv.client import PaperFeed
+
+    record = paper()
+    feed = PaperFeed()
+    feed.append(record)
+    feed.errors.append("Malformed arXiv metadata entry 2")
+    client = SimpleNamespace(
+        pdf_cache_dir=tmp_path, fetch_papers=AsyncMock(return_value=feed),
+        download_pdf=AsyncMock(return_value=tmp_path / "fixture.pdf"),
+    )
+    parser = SimpleNamespace(
+        cache_version="fixture:1",
+        parse_pdf=AsyncMock(return_value=PdfContent(raw_text="PDF body", parser_used=ParserType.DOCLING)),
+    )
+    service = IngestionPipeline(client, parser)
+    first = await service.fetch_and_process_papers(include_chunks=True, db_session=session)
+    second = await service.fetch_and_process_papers(include_chunks=True, db_session=session)
+    assert first["errors"] == feed.errors and first["papers_stored"] == 1
+    assert second["pdfs_skipped"] == 1
+    parser.parse_pdf.assert_awaited_once()
+    assert first["chunks"] == second["chunks"]
+    pdf_chunk, = second["chunks"]
+    assert pdf_chunk["metadata"]["content_kind"] == "pdf"
+    assert pdf_chunk["metadata"]["parser_version"] == "fixture:1"
+    assert pdf_chunk["document_id"] == record.arxiv_id
+    assert pdf_chunk["source"] == f"https://arxiv.org/abs/{record.arxiv_id}"
+
+    parser.cache_version = "fixture:2"
+    parser.parse_pdf.return_value = None
+    failed = await service.fetch_and_process_papers(include_chunks=True, db_session=session)
+    assert failed["pdfs_skipped"] == 0
+    assert parser.parse_pdf.await_count == 2
+    abstract_chunk, = failed["chunks"]
+    assert abstract_chunk["metadata"]["content_kind"] == "abstract"
+    assert abstract_chunk["text"] == record.abstract
+    saved = PaperRepository(session).get_by_arxiv_id(record.arxiv_id)
+    assert saved is not None
+    assert str(saved.raw_text) == "PDF body"
+    parser_metadata = getattr(saved, "parser_metadata")
+    assert parser_metadata["parser_version"] == "fixture:1"

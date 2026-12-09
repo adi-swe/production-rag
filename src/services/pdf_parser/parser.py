@@ -1,4 +1,5 @@
 import logging
+from importlib.metadata import version
 from pathlib import Path
 from typing import Optional
 
@@ -15,6 +16,8 @@ class PDFParserService:
 
     def __init__(self, max_pages: int, max_file_size_mb: int, do_ocr: bool = False, do_table_structure: bool = True):
         """Initialize PDF parser service with configurable limits."""
+        # Version the adapter and extraction options along with the parser package.
+        self.cache_version = f"docling:{version('docling')}:adapter-2:ocr={do_ocr}:tables={do_table_structure}"
         self.docling_parser = DoclingParser(
             max_pages=max_pages, max_file_size_mb=max_file_size_mb, do_ocr=do_ocr, do_table_structure=do_table_structure
         )

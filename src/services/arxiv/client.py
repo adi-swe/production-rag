@@ -1,12 +1,14 @@
 import asyncio
 import logging
+import re
 import time
 from tempfile import NamedTemporaryFile
 import xml.etree.ElementTree as ET
+from datetime import datetime
 from functools import cached_property
 from pathlib import Path
 from typing import Dict, List, Optional
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 from src.config import ArxivSettings
@@ -14,6 +16,14 @@ from src.exceptions import ArxivAPIException, ArxivAPITimeoutError, ArxivParseEr
 from src.schemas.arxiv.paper import ArxivPaper
 
 logger = logging.getLogger(__name__)
+
+
+class PaperFeed(list[ArxivPaper]):
+    """List of valid entries with diagnostics for entries that could not be read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.errors: list[str] = []
 
 
 class ArxivClient:
@@ -64,6 +74,26 @@ class ArxivClient:
                     await asyncio.sleep(delay)
             self._last_request_time = time.monotonic()
 
+    async def _fetch_xml(self, url: str) -> str:
+        # Retry transport failures, throttling, and server errors. Invalid requests
+        # and malformed XML are surfaced immediately.
+        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+            for attempt in range(3):
+                await self._wait_for_request_slot()
+                try:
+                    response = await client.get(url)
+                    response.raise_for_status()
+                    return response.text
+                except httpx.HTTPStatusError as exc:
+                    status = exc.response.status_code
+                    if attempt == 2 or (status != 429 and status < 500):
+                        raise
+                except httpx.TransportError:
+                    if attempt == 2:
+                        raise
+                await asyncio.sleep(self._settings.download_retry_delay_base * 2**attempt)
+        raise AssertionError("arXiv retry loop exhausted")
+
     async def fetch_papers(
         self,
         max_results: Optional[int] = None,
@@ -89,6 +119,8 @@ class ArxivClient:
         """
         if max_results is None:
             max_results = self.max_results
+        if max_results < 1 or start < 0:
+            raise ValueError("arXiv max_results must be positive and start cannot be negative")
 
         # Build search query
         search_query = f"cat:{self.search_category}"
@@ -115,15 +147,9 @@ class ArxivClient:
         try:
             logger.info(f"Fetching {max_results} {self.search_category} papers from arXiv")
 
-            # Add rate limiting delay between all requests (arXiv recommends 3 seconds)
-            await self._wait_for_request_slot()
+            xml_data = await self._fetch_xml(url)
 
-            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-                response = await client.get(url)
-                response.raise_for_status()
-                xml_data = response.text
-
-            papers = self._parse_response(xml_data)
+            papers = self._parse_response(xml_data, limit=params["max_results"], start=start)
             logger.info(f"Fetched {len(papers)} papers")
 
             return papers
@@ -186,13 +212,7 @@ class ArxivClient:
         url = f"{self.base_url}?{urlencode(params, quote_via=quote, safe=safe)}"
 
         try:
-            # Add rate limiting delay between all requests (arXiv recommends 3 seconds)
-            await self._wait_for_request_slot()
-
-            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-                response = await client.get(url)
-                response.raise_for_status()
-                xml_data = response.text
+            xml_data = await self._fetch_xml(url)
 
             papers = self._parse_response(xml_data)
             logger.info(f"Query returned {len(papers)} papers")
@@ -229,11 +249,7 @@ class ArxivClient:
         url = f"{self.base_url}?{urlencode(params, quote_via=quote, safe=safe)}"
 
         try:
-            await self._wait_for_request_slot()
-            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-                response = await client.get(url)
-                response.raise_for_status()
-                xml_data = response.text
+            xml_data = await self._fetch_xml(url)
 
             papers = self._parse_response(xml_data)
 
@@ -255,7 +271,7 @@ class ArxivClient:
             logger.error(f"Failed to fetch paper {arxiv_id} from arXiv: {e}")
             raise ArxivAPIException(f"Unexpected error fetching paper {arxiv_id} from arXiv: {e}")
 
-    def _parse_response(self, xml_data: str) -> List[ArxivPaper]:
+    def _parse_response(self, xml_data: str, *, limit: int | None = None, start: int = 0) -> PaperFeed:
         """
         Parse arXiv API XML response into ArxivPaper objects.
 
@@ -269,14 +285,26 @@ class ArxivClient:
             root = ET.fromstring(xml_data)
             entries = root.findall("atom:entry", self.namespaces)
 
-            papers = []
-            for entry in entries:
+            if root.tag != f"{{{self.namespaces['atom']}}}feed":
+                raise ArxivParseError("Expected an Atom feed")
+            papers = PaperFeed()
+            total = root.findtext("opensearch:totalResults", namespaces=self.namespaces)
+            if limit is not None and total is not None:
+                expected = min(limit, max(0, int(total) - start))
+                if len(entries) < expected:
+                    papers.errors.append(f"Incomplete arXiv page: received {len(entries)} of {expected} entries")
+            bounded_entries = entries if limit is None else entries[:limit]
+            for index, entry in enumerate(bounded_entries, start=1):
                 paper = self._parse_single_entry(entry)
-                if paper:
+                if paper is None:
+                    papers.errors.append(f"Malformed arXiv metadata entry {index}")
+                else:
                     papers.append(paper)
 
             return papers
 
+        except ArxivParseError:
+            raise
         except ET.ParseError as e:
             logger.error(f"Failed to parse arXiv XML response: {e}")
             raise ArxivParseError(f"Failed to parse arXiv XML response: {e}")
@@ -304,6 +332,8 @@ class ArxivClient:
             authors = self._get_authors(entry)
             abstract = self._get_text(entry, "atom:summary", clean_newlines=True)
             published = self._get_text(entry, "atom:published")
+            if not title or datetime.fromisoformat(published).utcoffset() is None:
+                return None
             categories = self._get_categories(entry)
             pdf_url = self._get_pdf_url(entry)
 
@@ -353,7 +383,11 @@ class ArxivClient:
         id_elem = entry.find("atom:id", self.namespaces)
         if id_elem is None or id_elem.text is None:
             return None
-        return id_elem.text.split("/")[-1]
+        path = urlsplit(id_elem.text.strip()).path
+        if not path.startswith("/abs/"):
+            return None
+        identity = path.removeprefix("/abs/")
+        return identity if re.fullmatch(r"(?:\d{4}\.\d{4,5}|[a-zA-Z][\w.-]*/\d{7})(?:v\d+)?", identity) else None
 
     def _get_authors(self, entry: ET.Element) -> List[str]:
         """

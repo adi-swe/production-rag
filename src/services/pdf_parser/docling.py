@@ -114,25 +114,25 @@ class DoclingParser:
             # Extract structured content
             doc = result.document
 
-            # Extract sections from document structure
             sections = []
-            current_section = {"title": "Content", "content": ""}
+            title = "Content"
+            lines: list[str] = []
+            pages: set[int] = set()
 
             for element in doc.texts:
-                if hasattr(element, "label") and element.label in ["title", "section_header"]:
-                    # Save previous section if it has content
-                    if current_section["content"].strip():
-                        sections.append(PaperSection(title=current_section["title"], content=current_section["content"].strip()))
-                    # Start new section
-                    current_section = {"title": element.text.strip(), "content": ""}
-                else:
-                    # Add content to current section
-                    if hasattr(element, "text") and element.text:
-                        current_section["content"] += element.text + "\n"
+                if element.label in ("title", "section_header"):
+                    if lines:
+                        sections.append(PaperSection(title=title, content="\n".join(lines), page_numbers=sorted(pages)))
+                    title = element.text.strip() or "Content"
+                    lines = []
+                    pages = set()
+                elif text := element.text.strip():
+                    lines.append(text)
 
-            # Add final section
-            if current_section["content"].strip():
-                sections.append(PaperSection(title=current_section["title"], content=current_section["content"].strip()))
+                pages.update(item.page_no for item in element.prov)
+
+            if lines:
+                sections.append(PaperSection(title=title, content="\n".join(lines), page_numbers=sorted(pages)))
 
             # Focus on what arXiv API doesn't provide: structured full text content only
             return PdfContent(
