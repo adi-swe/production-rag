@@ -25,13 +25,28 @@ class PaperRepository:
         stmt = select(Paper).where(Paper.arxiv_id == arxiv_id)
         return self.session.scalar(stmt)
 
-    def get_processed_arxiv_ids(self, arxiv_ids: list[str]) -> set[str]:
+    def get_processed_arxiv_ids(
+        self, arxiv_ids: list[str], parser_version: str | None = None
+    ) -> set[str]:
         if not arxiv_ids:
             return set()
         statement = select(Paper.arxiv_id).where(
             Paper.arxiv_id.in_(arxiv_ids), Paper.pdf_processed.is_(True)
         )
+        if parser_version is not None:
+            statement = statement.where(
+                Paper.raw_text.is_not(None),
+                Paper.parser_metadata["parser_version"].as_string() == parser_version,
+            )
         return set(self.session.scalars(statement))
+
+    def get_parsed_texts(self, arxiv_ids: set[str]) -> dict[str, str]:
+        if not arxiv_ids:
+            return {}
+        statement = select(Paper.arxiv_id, Paper.raw_text).where(
+            Paper.arxiv_id.in_(arxiv_ids), Paper.raw_text.is_not(None)
+        )
+        return {arxiv_id: text for arxiv_id, text in self.session.execute(statement)}
 
     def get_by_id(self, paper_id: UUID) -> Optional[Paper]:
         stmt = select(Paper).where(Paper.id == paper_id)
@@ -131,7 +146,7 @@ class PaperRepository:
         if existing_paper is None:
             return self.create(paper_create)
         for key, value in values.items():
-            if is_failure and existing_paper.pdf_processed and key in failure_fields:
+            if is_failure and existing_paper.pdf_processed is True and key in failure_fields:
                 continue
             setattr(existing_paper, key, value)
         return self.update(existing_paper)

@@ -1,6 +1,6 @@
 # Production Agentic RAG replication plan
 
-Status: implementation in progress. Phases 0 and 1 are complete. Restartable ingestion is the next milestone.
+Status: implementation in progress. Phases 0 through 2 are complete. BM25 indexing and retrieval are the next milestone.
 
 Last status update: 9 December 2026. Checked items are implemented or verified as stated; unchecked items remain open, including partially implemented work.
 
@@ -33,21 +33,21 @@ Key upstream implementation references, pinned to the scanned commit:
 
 ### Verified status — 9 December 2026
 
-- Phase 0 and Phase 1 work and the follow-up fixes for the Copilot review are on the `feat/ingestion-pipeline` branch.
+- Phases 0 and 1 and the first restartable-ingestion change are merged. The remaining Phase 2 work was verified on the restartable-ingestion branch.
 - Docker Compose: API, PostgreSQL, OpenSearch, Redis, Ollama, and Dashboards were healthy. API health returned HTTP 200; PostgreSQL readiness, Redis PING, OpenSearch cluster health (green), and Dashboards status were checked independently.
 - Alembic migrations through `727f6de2a98c` applied successfully. A fixture paper survived a PostgreSQL service restart in a disposable database.
 - API: `http://localhost:8000/docs`; health: `/api/v1/health`. The health endpoint now checks PostgreSQL. It returned HTTP 503 during a controlled database outage and HTTP 200 after recovery. Search, answer, and agent routers are pending.
 - Dependency setup: Python 3.12, uv lockfile, runtime dependencies and a development group exist. Linux now selects CPU-only PyTorch/torchvision; the Docker image built successfully with this configuration. The setup notebook now uses uv and the obsolete `requirements.txt` was removed. Optional dependency groups belong to their feature phases.
-- Latest offline test run passed all 59 tests. The previously expected failures for semantic single-sentence input and zero sentence overlap now pass.
+- Latest offline test run passed all 70 tests. The previously expected failures for semantic single-sentence input and zero sentence overlap now pass.
 - Security review followed by correctness review found no actionable issues in the ingestion reliability fixes. These were source reviews; no live-service security testing was performed.
-- The setup notebook previously started Airflow and Langfuse and verified standalone Ollama generation with `llama3.2:1b`. A bounded ingestion run, retrieval evaluation, and end-to-end RAG verification remain open.
+- The setup notebook previously started Airflow and Langfuse and verified standalone Ollama generation with `llama3.2:1b`. The live bounded ingestion run passed its acceptance checks. Retrieval evaluation and end-to-end RAG verification remain open.
 
 ### Implemented foundations and remaining gaps
 
 - `src/services/arxiv/client.py` and `src/services/ingestion/downloader.py`: metadata fetching and PDF downloading. The API client now downloads to a temporary file and atomically replaces the cache only after a completed transfer; interrupted and cancelled transfers are covered by tests.
-- `src/services/ingestion/pipeline.py`: modular fetch → download → parse → store coordinator. Storage counts reflect independently committed papers; failed writes roll back and surface in the summary; metadata-only reruns preserve successful parsed content. Stage persistence, retry/skip orchestration, preprocessing/chunk integration, and a bounded CLI remain open.
-- `src/services/pdf_parser/`: Docling adapter and parsed-content schemas exist. Versioned parsed-output caching and live parser validation remain open.
-- `src/models/paper.py`, `src/repositories/paper.py`, and `migrations/`: paper metadata/content storage, unique arXiv identity, upserts, and initial schema exist. PostgreSQL verification covered concurrent metadata upserts, persisted processing fields, and restart durability. A live ingestion batch remains open.
+- `src/services/ingestion/pipeline.py`: modular fetch → download → parse → store coordinator. Storage counts reflect independently committed papers; failed writes roll back and surface in the summary; metadata-only reruns preserve successful parsed content. The pipeline saves stages, retries failed papers, and prepares chunks with source provenance. The bounded CLI exports JSON Lines for Phase 3.
+- `src/services/pdf_parser/`: Docling adapter and parsed-content schemas exist. Parsed output is cached in PostgreSQL by paper version and Docling version and options. Live parsing and cache reuse were verified.
+- `src/models/paper.py`, `src/repositories/paper.py`, and `migrations/`: paper metadata/content storage, unique arXiv identity, upserts, and initial schema exist. PostgreSQL verification covered concurrent metadata upserts, persisted processing fields, and restart durability. A live ingestion batch and rerun kept one row per paper.
 - `src/services/processing/`: document/chunk abstractions, preprocessing, strategy manager, and four chunking strategies exist. Chunk text matches its source span, and IDs are stable for the same versioned paper, strategy, span, and content.
 - `src/services/opensearch/`, `src/routers/`, and `src/schemas/api/`: search mappings/client/query code and route/schema scaffolds exist. Chunk indexing, active search/answer routes, generation services, and retrieval evaluation remain incomplete.
 - `src/test/`: offline arXiv, chunking, query-builder, and ingestion reliability tests, plus a deterministic Atom fixture. Keep tests here by project convention.
@@ -144,24 +144,24 @@ Complete on 9 December 2026.
 - [x] Add PDF path, processing stage, and failure details to the paper schema. Verified the full Alembic upgrade chain, legacy parsed-row backfill, and schema consistency with `alembic check`.
 - [x] Use atomic PostgreSQL upserts keyed by versioned arXiv ID. Verified eight concurrent writes returned the same paper ID, a metadata-only update preserved parsed content, and the row survived a PostgreSQL service stop and start.
 
-The PostgreSQL checks used disposable fixtures. Phase 2 will wire processing stages and failures into restartable ingestion.
+The PostgreSQL checks used disposable fixtures. Phase 2 uses these processing fields in the ingestion pipeline.
 
 ## Phase 2 — Complete and restartable ingestion
 
-Status: partial. The batch path persists each PDF outcome as it finishes and skips previously parsed paper versions. Parsed-output caching by parser version, chunk provenance, a bounded CLI, and the live acceptance run remain.
+Complete on 9 December 2026.
 
-- [x] Preserve successful parsed content on metadata-only reruns; regression-tested.
-- [x] Roll back failed per-paper writes, retain accurate committed counts, and expose storage errors; regression-tested with SQLite.
-- [x] Publish downloaded PDFs atomically and clean temporary files on failure/cancellation; regression-tested.
+- [x] Fetch bounded arXiv batches by category and date, enforce request pacing and timeouts, retry transient metadata errors, and report malformed entries and short pages.
+- [x] Download PDFs atomically and persist each paper’s outcome as soon as it finishes. Save metadata and failure details for unavailable or unreadable PDFs.
+- [x] Parse PDF text and sections with Docling, including page numbers when supplied. Cache parsed output by arXiv paper version and parser version and options.
+- [x] Preprocess and chunk text with stable paper IDs, source URLs, and offsets into cleaned text. Label abstract fallback chunks.
+- [x] Provide a bounded CLI with JSON Lines export. Offline tests cover malformed feeds, download and parse failures, retry, cache invalidation, and interruption.
 
-- [ ] Connect existing arXiv metadata fetching and PDF downloads to the database repository, with explicit date/category limits, request timeouts, retries/backoff, and rate limiting.
-- [ ] Add a Docling parser adapter returning text and optional section/page metadata. Cache parsed output by paper version and parser version.
-- [ ] Extend `src/services/ingestion/pipeline.py`: paper → parse → preprocess → chunk → attach provenance. Preserve abstracts as a clearly labeled fallback when full text is unavailable.
-- [x] Persist PDF stage and failure details per paper. Rerunning the same batch retries failed papers, skips parsed versions, and preserves completed writes if the rest of the batch is interrupted.
-- [ ] Report partial metadata-fetch failures explicitly.
-- [ ] Add a bounded CLI command to ingest a small fixture-backed batch before scheduling it.
-
-Acceptance: ingest 10–20 papers; a second run adds no duplicate paper records; a failed PDF leaves usable metadata and an explicit retryable status. Offline fixtures cover malformed metadata and parse/download failures.
+Live acceptance used a disposable PostgreSQL database and 10 arXiv papers in
+`cs.IR`. The first run saved all 10 paper records and parsed 7 PDFs. Three PDFs
+exceeded the 30-page limit and retained metadata, a failure status, and abstract
+fallback chunks. The rerun skipped the 7 cached parses, retried the 3 rejected
+PDFs, kept exactly 10 database rows, and produced the same 472 chunks. The CLI
+reported the partial failures on both runs.
 
 ## Phase 3 — BM25 retrieval baseline
 
@@ -241,8 +241,8 @@ The replication is complete when a fresh checkout can start the documented servi
 
 ## Next implementation batch
 
-1. Complete restartable ingestion: persisted stage/error state, skip/retry behavior, parsed-output caching, preprocessing/chunk provenance, and a bounded CLI.
-2. Validate a bounded 10–20-paper run against PostgreSQL. Verify that reruns avoid duplicates, preserve successful content after failures, and retry failed papers.
-3. Implement chunk indexing and activate BM25 retrieval, then measure fixture queries before adding embeddings and generation.
+1. Index the prepared chunks in OpenSearch with stable IDs and retain source provenance.
+2. Activate the BM25 retrieval endpoint with bounded result counts and category filters.
+3. Measure retrieval quality and latency with representative queries before adding embeddings and generation.
 
 Keep changes inside the existing structure.
