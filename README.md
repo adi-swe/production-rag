@@ -2,6 +2,34 @@
 
 An arXiv paper curator built with FastAPI and PostgreSQL, with services for paper ingestion and retrieval.
 
+## Make shortcuts
+
+Run `make` from the project root to list the available targets. For the Docker
+stack, run `make up`, then `make health`. To stop it and keep its data, run
+`make stop`. For local Python development, run `make setup` and `make test`.
+
+The host-side targets `migrate`, `serve`, `ingest`, `index`, and `rebuild-index` use the
+`.env` settings below. Set the database and search hostnames to `localhost`
+when using Docker for those services and running the commands on your machine.
+
+```bash
+make services
+make migrate
+make ingest INGEST_ARGS='--category cs.IR --limit 10 --metadata-only'
+make index
+```
+
+The import and export use `data/chunks.jsonl` by default. Override
+`CHUNKS_FILE` on both commands to use a different file.
+
+Run `make rebuild-index` after updating or deleting papers in PostgreSQL.
+This rebuilds BM25 from stored PDF text and uses abstracts for papers without
+usable parsed text. OpenSearch switches to the replacement index after every
+chunk has been indexed and verified. Search then reflects the PostgreSQL
+snapshot, including the removal of obsolete or export-only chunks. Run JSONL
+imports separately from rebuilds. To intentionally publish an empty index,
+run `uv run --locked python -m src.services.opensearch --rebuild --allow-empty`.
+
 ## Run locally for development
 
 ### Prerequisites
@@ -41,7 +69,7 @@ LANGFUSE__ENABLED=false
 
 Use `localhost` for services accessed from your machine. Names such as `postgres`, `opensearch`, and `redis` resolve inside the Docker Compose network.
 
-The current API initializes PostgreSQL and exposes a health endpoint. Search, question answering, and other service integrations are commented out in `src/main.py`, so external API keys and a downloaded Ollama model are not needed for this startup flow.
+The API checks PostgreSQL for readiness and uses OpenSearch for BM25 search. API startup and keyword search require no embedding API key or Ollama model.
 
 ### 3. Start PostgreSQL and apply migrations
 
@@ -106,6 +134,28 @@ database and are reported in the JSON summary. The command exits with status
 fallback chunks. Check the parser page and file-size limits in `.env.example`
 before retrying a PDF that exceeds either bound.
 
+## Index and search chunks
+
+With OpenSearch and the updated API running, import an export from ingestion.
+For a host-side CLI, set `OPENSEARCH__HOST=http://localhost:9200` in `.env`.
+
+```bash
+docker compose up -d --wait opensearch
+uv run python -m src.services.opensearch data/chunks.jsonl
+curl --fail-with-body http://localhost:8000/api/v1/hybrid-search/ \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"passage retrieval","categories":["cs.IR"],"size":5,"from":0}'
+```
+
+Search returns BM25 matches with source URLs, cleaned-text offsets, and the
+content kind when available. `size` allows 1–50 hits, `from` allows offsets
+through 1000, and `latest_papers` sorts by publication date. An empty index
+returns zero hits, and an unavailable OpenSearch service returns HTTP 503.
+
+Reimporting identical chunks updates the same document IDs. The importer
+reports failed writes and exits nonzero if any chunk fails. It keeps older
+chunks that are absent from a newer export.
+
 ## Application CI
 
 The [Application CI workflow](.github/workflows/application-ci.yml) runs for
@@ -128,7 +178,7 @@ docker compose logs -f api
 
 Compose applies database migrations before starting the API and overrides the API's service addresses with Docker network hostnames. The API is available at <http://localhost:8000/docs> once startup completes. The default stack also starts PostgreSQL, Redis, OpenSearch, OpenSearch Dashboards, and Ollama; their initial startup can take a few minutes.
 
-The `migrate` container should finish with exit code `0`. Press `Ctrl+C` to stop following logs; the containers keep running. Starting the stack does not enable the search and question-answering routes currently commented out in `src/main.py`.
+The `migrate` container should finish with exit code `0`. Press `Ctrl+C` to stop following logs. The containers keep running. The BM25 endpoint can search chunks after a JSONL import or a PostgreSQL rebuild. Question answering is a later phase.
 
 ### Service addresses and verification
 

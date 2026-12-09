@@ -1,0 +1,35 @@
+{
+  "papers": [
+    "2612.11144v1", "2612.11153v1", "2612.11176v1", "2612.11509v1",
+    "2612.11515v1", "2612.11688v1", "2612.12107v1", "2612.12193v1",
+    "2612.12256v1", "2612.12286v1", "2612.11107v1", "2612.11049v1",
+    "2612.11029v1", "2612.10968v1", "2612.10866v1", "2612.10421v1",
+    "2612.10396v1", "2612.10336v1", "2612.10320v1", "2612.10224v1"
+  ],
+  "queries": [
+    {"query": "local differential privacy melody re-identification", "group": "keyword", "relevant": ["2612.11144v1"]},
+    {"query": "Can the same formal privacy guarantee leave different songs easier to identify?", "group": "paraphrase", "relevant": ["2612.11144v1"]},
+    {"query": "any-horizon customer lifetime value prediction", "group": "keyword", "relevant": ["2612.11153v1"]},
+    {"query": "Predict cumulative customer spending at a future date that was not fixed during training", "group": "paraphrase", "relevant": ["2612.11153v1"]},
+    {"query": "OmniDeBERTa shared multimodal encoder speech images text", "group": "keyword", "relevant": ["2612.11176v1"]},
+    {"query": "Use a single backbone for pictures, audio and writing instead of three separate networks", "group": "paraphrase", "relevant": ["2612.11176v1"]},
+    {"query": "category-specific brand associations consumer AI prompts", "group": "keyword", "relevant": ["2612.11509v1"]},
+    {"query": "Does rewording a recommendation for men's fragrance change which company a chatbot suggests?", "group": "paraphrase", "relevant": ["2612.11509v1"]},
+    {"query": "directed documentation graphs normalized magnetic Laplacian", "group": "keyword", "relevant": ["2612.11515v1"]},
+    {"query": "Measure how one-way links shape the routes a reader can take through a manual", "group": "paraphrase", "relevant": ["2612.11515v1"]},
+    {"query": "text-to-SQL opaque identifiers execution accuracy BIRD", "group": "keyword", "relevant": ["2612.11688v1"]},
+    {"query": "Does renaming database tables reveal that a query-writing model relied on memorized names?", "group": "paraphrase", "relevant": ["2612.11688v1"]},
+    {"query": "recursive parameter sharing HSTU Mamba-2 sequential recommendation", "group": "keyword", "relevant": ["2612.12107v1"]},
+    {"query": "Make a shopping recommender deeper without giving every layer its own full set of weights", "group": "paraphrase", "relevant": ["2612.12107v1"]},
+    {"query": "discourse boundaries punctuation induction context retrieval", "group": "keyword", "relevant": ["2612.12193v1"]},
+    {"query": "Does a break in a prompt change whether a model looks backward to the earlier matching phrase?", "group": "paraphrase", "relevant": ["2612.12193v1"]},
+    {"query": "GNSS integrity monitoring estimator residual trajectories", "group": "keyword", "relevant": ["2612.12256v1"]},
+    {"query": "Study whether deviations in a positioning filter distinguish different signal anomalies", "group": "paraphrase", "relevant": ["2612.12256v1"]},
+    {"query": "ChemVD reaction variable space hierarchical contrastive alignment", "group": "keyword", "relevant": ["2612.12286v1"]},
+    {"query": "Recommend promising unseen reagents instead of ranking a fixed catalog of familiar choices", "group": "paraphrase", "relevant": ["2612.12286v1"]},
+    {"query": "New methods that improve a sequential recommender by changing its network or its training data", "group": "multi-relevant", "relevant": ["2612.12107v1", "2612.11029v1"]},
+    {"query": "Use a forecast of what happens after a user arrives to estimate future viewing time or customer revenue", "group": "multi-relevant", "relevant": ["2612.11107v1", "2612.11153v1"]},
+    {"query": "Methods for querying visual collections with textual instructions, including image archives and document pages", "group": "multi-relevant", "relevant": ["2612.11049v1", "2612.10866v1"]},
+    {"query": "Retrieval benchmarks whose aggregate metrics can hide uncertainty across queries or miss changes over time", "group": "multi-relevant", "relevant": ["2612.10224v1", "2612.10421v1"]}
+  ]
+}

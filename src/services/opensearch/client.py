@@ -1,6 +1,7 @@
 """Unified OpenSearch client supporting both simple BM25 and hybrid search."""
 
 import logging
+from collections.abc import Sequence
 from copy import deepcopy
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote, urlsplit
@@ -47,7 +48,7 @@ class OpenSearchClient:
                 return {"index_name": self.index_name, "exists": False, "document_count": 0}
 
             stats_response = self.client.indices.stats(index=self.index_name)
-            index_stats = stats_response["indices"][self.index_name]["total"]
+            index_stats = stats_response["_all"]["total"]
 
             return {
                 "index_name": self.index_name,
@@ -68,42 +69,48 @@ class OpenSearchClient:
         results["rrf_pipeline"] = self._create_rrf_pipeline(force)
         return results
 
-    def _create_hybrid_index(self, force: bool = False) -> bool:
+    def ensure_chunk_index(self, *, index: str | None = None) -> bool:
+        """Create the shared chunk index without configuring a hybrid search pipeline."""
+        return self._create_hybrid_index(index=index)
+
+    def _create_hybrid_index(self, force: bool = False, *, index: str | None = None) -> bool:
         """Create hybrid index for all search types (BM25, vector, hybrid).
 
         :param force: If True, recreate index even if it exists
         :returns: True if created, False if already exists
         """
+        index_name = index or self.index_name
         try:
-            if force and self.client.indices.exists(index=self.index_name):
-                self.client.indices.delete(index=self.index_name)
-                logger.info(f"Deleted existing hybrid index: {self.index_name}")
+            if force and self.client.indices.exists(index=index_name):
+                self.client.indices.delete(index=index_name)
+                logger.info("Deleted existing hybrid index: %s", index_name)
 
-            if not self.client.indices.exists(index=self.index_name):
+            if not self.client.indices.exists(index=index_name):
                 mapping = deepcopy(ARXIV_PAPERS_CHUNKS_MAPPING)
                 vector = mapping["mappings"]["properties"]["embedding"]
                 vector["dimension"] = self.settings.opensearch.vector_dimension
                 space_type = self.settings.opensearch.vector_space_type
                 vector["method"]["space_type"] = space_type
                 mapping["settings"]["index.knn.space_type"] = space_type
-                self.client.indices.create(index=self.index_name, body=mapping)
-                logger.info(f"Created hybrid index: {self.index_name}")
+                self.client.indices.create(index=index_name, body=mapping)
+                logger.info("Created hybrid index: %s", index_name)
                 return True
 
-            mappings = self.client.indices.get_mapping(index=self.index_name)
-            existing = mappings[self.index_name]["mappings"]["properties"]
+            mappings = self.client.indices.get_mapping(index=index_name)
             properties = ARXIV_PAPERS_CHUNKS_MAPPING["mappings"]["properties"]
-            additions = {name: properties[name] for name in ("source", "metadata") if name not in existing}
-            if additions:
-                self.client.indices.put_mapping(index=self.index_name, body={"properties": additions})
-            logger.info(f"Hybrid index already exists: {self.index_name}")
+            for concrete, mapping in mappings.items():
+                existing = mapping["mappings"].get("properties", {})
+                additions = {name: properties[name] for name in ("source", "metadata") if name not in existing}
+                if additions:
+                    self.client.indices.put_mapping(index=concrete, body={"properties": additions})
+            logger.info("Hybrid index already exists: %s", index_name)
             return False
 
         except Exception as e:
             # Handle race condition when multiple workers start simultaneously:
             # all check exists() -> False, all try to create, only one succeeds.
             if "resource_already_exists_exception" in str(e):
-                logger.info(f"Hybrid index already exists (created by another worker): {self.index_name}")
+                logger.info("Hybrid index already exists (created by another worker): %s", index_name)
                 return False
             logger.error(f"Error creating hybrid index: {e}")
             raise
@@ -231,6 +238,8 @@ class OpenSearchClient:
             search_chunks=True,  # Enable chunk search mode
         )
         search_body = builder.build()
+        search_body["sort"] = [*search_body.get("sort", ["_score"]), {"chunk_id": "asc"}]
+        search_body["highlight"]["encoder"] = "html"
 
         response = self.client.search(index=self.index_name, body=search_body)
 
@@ -325,7 +334,7 @@ class OpenSearchClient:
         )
 
     @staticmethod
-    def _index_document(chunk_data: Dict[str, Any], embedding: List[float]) -> Dict[str, Any]:
+    def _index_document(chunk_data: Dict[str, Any], embedding: Optional[List[float]] = None) -> Dict[str, Any]:
         """Translate DocumentChunk serialization to the strict index schema."""
         document = chunk_data.copy()
         for source, target in (
@@ -341,14 +350,15 @@ class OpenSearchClient:
                 document.setdefault(field, metadata[field])
         if "chunk_text" in document:
             document.setdefault("chunk_word_count", len(document["chunk_text"].split()))
-        document["embedding"] = embedding
+        if embedding is not None:
+            document["embedding"] = embedding
         return document
 
-    def index_chunk(self, chunk_data: Dict[str, Any], embedding: List[float]) -> bool:
-        """Index a single chunk with its embedding.
+    def index_chunk(self, chunk_data: Dict[str, Any], embedding: Optional[List[float]] = None) -> bool:
+        """Index a single chunk with an optional embedding.
 
         :param chunk_data: Chunk data dictionary
-        :param embedding: Embedding vector
+        :param embedding: Optional vector for semantic search
         :returns: True if successful
         """
         try:
@@ -365,10 +375,12 @@ class OpenSearchClient:
             logger.error(f"Error indexing chunk: {e}")
             return False
 
-    def bulk_index_chunks(self, chunks: List[Dict[str, Any]]) -> Dict[str, int]:
-        """Bulk index multiple chunks with embeddings.
+    def bulk_index_chunks(
+        self, chunks: Sequence[Dict[str, Any]], *, index: str | None = None, refresh: bool = True
+    ) -> Dict[str, int]:
+        """Bulk index multiple chunks with optional embeddings.
 
-        :param chunks: List of dicts with 'chunk_data' and 'embedding'
+        :param chunks: List of dicts with 'chunk_data' and optional 'embedding'
         :returns: Statistics
         """
         from opensearchpy import helpers
@@ -376,14 +388,14 @@ class OpenSearchClient:
         try:
             actions = []
             for chunk in chunks:
-                document = self._index_document(chunk["chunk_data"], chunk["embedding"])
-                action = {"_index": self.index_name, "_source": document}
+                document = self._index_document(chunk["chunk_data"], chunk.get("embedding"))
+                action = {"_index": index or self.index_name, "_source": document}
                 chunk_id = document.get("chunk_id")
                 if isinstance(chunk_id, str) and chunk_id:
                     action["_id"] = chunk_id
                 actions.append(action)
 
-            success, failed = helpers.bulk(self.client, actions, refresh=True, raise_on_error=False)
+            success, failed = helpers.bulk(self.client, actions, refresh=refresh, raise_on_error=False)
 
             logger.info(f"Bulk indexed {success} chunks, {len(failed)} failed")
             return {"success": success, "failed": len(failed)}

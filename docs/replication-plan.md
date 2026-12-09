@@ -36,7 +36,7 @@ Key upstream implementation references, pinned to the scanned commit:
 - Phases 0 and 1 and the first restartable-ingestion change are merged. The remaining Phase 2 work was verified on the restartable-ingestion branch.
 - Docker Compose: API, PostgreSQL, OpenSearch, Redis, Ollama, and Dashboards were healthy. API health returned HTTP 200; PostgreSQL readiness, Redis PING, OpenSearch cluster health (green), and Dashboards status were checked independently.
 - Alembic migrations through `727f6de2a98c` applied successfully. A fixture paper survived a PostgreSQL service restart in a disposable database.
-- API: `http://localhost:8000/docs`; health: `/api/v1/health`. The health endpoint now checks PostgreSQL. It returned HTTP 503 during a controlled database outage and HTTP 200 after recovery. Search, answer, and agent routers are pending.
+- API: `http://localhost:8000/docs`; health: `/api/v1/health`. The health endpoint now checks PostgreSQL. It returned HTTP 503 during a controlled database outage and HTTP 200 after recovery. The BM25 search route is active on the Phase 3 branch. Answer and agent routers are pending.
 - Dependency setup: Python 3.12, uv lockfile, runtime dependencies and a development group exist. Linux now selects CPU-only PyTorch/torchvision; the Docker image built successfully with this configuration. The setup notebook now uses uv and the obsolete `requirements.txt` was removed. Optional dependency groups belong to their feature phases.
 - Latest offline test run passed all 70 tests. The previously expected failures for semantic single-sentence input and zero sentence overlap now pass.
 - Security review followed by correctness review found no actionable issues in the ingestion reliability fixes. These were source reviews; no live-service security testing was performed.
@@ -165,13 +165,50 @@ reported the partial failures on both runs.
 
 ## Phase 3 — BM25 retrieval baseline
 
-Status: Scaffolding exists; indexing, active API wiring, and evaluation remain.
+Status: Complete and verified locally with PostgreSQL 16 and OpenSearch 2.19.
+The synthetic experiment indexes and retrieves Phase 2 chunks in a disposable
+OpenSearch index. Run it from the repository root with `make bm25-pilot`.
 
-- [ ] Add an OpenSearch client, explicit text/keyword/date mappings, bulk indexing, and deterministic IDs based on paper version, chunker version, and chunk index.
-- [ ] Map `DocumentChunk` into search records with title, abstract, text, category, authors, publication date, source URL, section, and offsets.
-- [ ] Add `POST /api/v1/hybrid-search/` with BM25 mode first, bounded pagination/top-k, category filters, and useful hit provenance.
-- [ ] Handle partial bulk failures; replace obsolete chunks on paper updates. Keep PostgreSQL authoritative so the index can be rebuilt.
-- [ ] Build 20–30 representative evaluation queries with expected relevant papers/chunks; record Recall@k, ranking quality, and latency as a baseline.
+On 9 December 2026, the pilot measured 87.5% mean Recall@3 and 0.875 MRR@3 on
+eight scored queries across eight synthetic abstracts. The median of 45 timed
+local requests was 12.24 ms. Indexing the same chunks twice kept eight documents.
+Category filtering and the empty-result control worked. The paraphrased retry
+query returned no results. These smoke-test numbers use synthetic data.
+The live API smoke test imported an eight-chunk export twice, verified
+pagination, category filtering, date ordering, and source provenance, and kept
+eight indexed records.
+
+Run `make rebuild-index` after updating or deleting papers. It regenerates
+chunks from a consistent PostgreSQL snapshot and switches the OpenSearch alias
+after verifying the new index. The live smoke test confirmed that an unchanged
+rebuild kept stable IDs and counts, updating and deleting papers removed stale
+hits, and an injected bulk failure left the current index available. A rebuild
+with zero chunks requires explicit confirmation through `--allow-empty`.
+
+The expanded real-paper experiment uses 20 pinned arXiv paper versions and
+24 judged queries. Ten use keywords, ten paraphrase a paper topic, and four
+each have two relevant papers. Set PostgreSQL to a local host, start PostgreSQL
+and OpenSearch with `make services`, and run `make bm25-arxiv`. The experiment
+uses a disposable PostgreSQL schema and two disposable OpenSearch indexes.
+The [pinned papers and judgments](../experiments/arxiv_bm25.json) define the
+cohort. Paper ranks deduplicate the top 50 chunk hits by arXiv ID. The local
+median latency uses three warmed requests per query in each mode.
+
+On 9 December 2026, the initial 10-paper run reached 100% Recall@5 in both
+modes, with MRR@5 of 0.950 for abstracts and 1.000 for PDF text with fallback.
+The expanded 20-paper run measured the following.
+
+- Abstracts used 38 chunks and reached 97.9% Recall@5, 0.924 MRR@5, and a 41.94 ms median.
+- PDF text with abstract fallback used 1,231 chunks and reached 100% Recall@5, 0.931 MRR@5, and a 54.85 ms median. Sixteen PDFs parsed. Three exceeded the 30-page cap and one exceeded the 20 MB cap.
+- For the four queries with two labeled papers, Recall@5 rose from 87.5% to 100%. For the ten paraphrases, MRR@5 fell from 0.867 to 0.833. These scores describe this small, fixed cohort.
+
+- [x] Import Phase 2 exports into the chunk index with explicit text, keyword, and date mappings. Reuse deterministic IDs derived from paper version, strategy revision, and source span.
+- [x] Map chunk text, title, abstract, categories, authors, dates, source URL, optional section, and offsets into search records.
+- [x] Add `POST /api/v1/hybrid-search/` with BM25 ranking, bounded pagination, category filters, date sorting, and hit provenance.
+- [x] Report partial bulk failures and return a nonzero import exit status.
+- [x] Replace obsolete chunks on paper updates and support rebuilding the index directly from PostgreSQL.
+- [x] Run a first 20-query real-paper baseline with labeled relevance, Recall@5, MRR@5, and latency.
+- [x] Expand the evaluation to a broader corpus with harder queries and multiple relevant papers.
 
 Acceptance: known fixture queries retrieve the expected papers, filters behave correctly, and reindexing does not multiply chunks. Record measured results rather than inventing a quality threshold.
 
@@ -241,8 +278,7 @@ The replication is complete when a fresh checkout can start the documented servi
 
 ## Next implementation batch
 
-1. Index the prepared chunks in OpenSearch with stable IDs and retain source provenance.
-2. Activate the BM25 retrieval endpoint with bounded result counts and category filters.
-3. Measure retrieval quality and latency with representative queries before adding embeddings and generation.
+1. Add safe replacement of obsolete chunks and rebuild the index from stored papers.
+2. Expand the 20-query baseline and use it to compare lexical and hybrid retrieval before adding generation.
 
 Keep changes inside the existing structure.

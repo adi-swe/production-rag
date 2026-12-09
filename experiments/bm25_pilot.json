@@ -1,0 +1,23 @@
+{
+  "papers": [
+    {"id": "pilot-bm25-v1", "title": "Lexical retrieval with BM25", "category": "cs.IR", "abstract": "The Okapi BM25 ranking function combines inverse document frequency with saturation of term frequency and document length normalization for keyword search."},
+    {"id": "pilot-dense-v1", "title": "Dense passage retrieval", "category": "cs.IR", "abstract": "A dual encoder embeds questions and passages into dense vectors. Approximate nearest neighbor search retrieves passages with high vector similarity."},
+    {"id": "pilot-fusion-v1", "title": "Reciprocal rank fusion for hybrid retrieval", "category": "cs.IR", "abstract": "Reciprocal rank fusion combines lexical and semantic ranked result lists using reciprocal positions. It does not need calibrated scores from the retrievers."},
+    {"id": "pilot-spans-v1", "title": "Exact source offsets for scientific citations", "category": "cs.CL", "abstract": "Record zero-based character offsets against cleaned text to reproduce supporting spans and trace scientific citations back to a source document."},
+    {"id": "pilot-cache-v1", "title": "Versioned PDF parse caching", "category": "cs.SE", "abstract": "A cache indexed by paper version and parser version avoids repeating expensive PDF extraction and invalidates derived text when the parser changes."},
+    {"id": "pilot-retry-v1", "title": "Idempotent ingestion and retry checkpoints", "category": "cs.DB", "abstract": "Database upserts keyed by versioned paper IDs prevent duplicate rows. A failed stage can be retried after a checkpoint while completed records are skipped."},
+    {"id": "pilot-table-v1", "title": "Table structure extraction from PDFs", "category": "cs.CV", "abstract": "Layout analysis recovers rows, columns, and merged cells from PDF pages. Optical character recognition extracts text from scanned tables."},
+    {"id": "pilot-eval-v1", "title": "Evaluating ranked search results", "category": "cs.IR", "abstract": "Recall at k measures the fraction of relevant documents retrieved. Mean reciprocal rank rewards finding the first relevant document at a higher rank."}
+  ],
+  "queries": [
+    {"query": "inverse document frequency saturation", "relevant": ["pilot-bm25-v1"]},
+    {"query": "dual encoder vector similarity", "relevant": ["pilot-dense-v1"]},
+    {"query": "reciprocal list fusion without calibrated scores", "relevant": ["pilot-fusion-v1"]},
+    {"query": "zero based character offsets", "relevant": ["pilot-spans-v1"]},
+    {"query": "parser version invalidates extracted text", "relevant": ["pilot-cache-v1"]},
+    {"query": "PDF extraction", "category": "cs.CV", "relevant": ["pilot-table-v1"]},
+    {"query": "lexical semantic retrieval", "category": "cs.IR", "relevant": ["pilot-bm25-v1", "pilot-dense-v1", "pilot-fusion-v1"]},
+    {"query": "pick up where a crashed batch left off", "relevant": ["pilot-retry-v1"]},
+    {"query": "optical character recognition", "category": "cs.DB", "relevant": []}
+  ]
+}
