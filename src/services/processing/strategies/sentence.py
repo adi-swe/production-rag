@@ -1,15 +1,11 @@
-import re
-
-from ..document import Document, DocumentChunk
-from .base import ChunkingStrategy
+from ..document import Document, DocumentChunk, chunk_identity
+from .base import ChunkingStrategy, sentence_spans
 
 
 class SentenceChunker(ChunkingStrategy):
     """
     Groups sentences until the approximate word limit is reached.
     """
-
-    SENTENCE_PATTERN = re.compile(r"(?<=[.!?])\s+")
 
     def __init__(
         self,
@@ -22,7 +18,7 @@ class SentenceChunker(ChunkingStrategy):
             max_words = chunk_size
 
         if overlap is not None:
-            overlap_sentences = max(0, min(overlap, max_words))
+            overlap_sentences = overlap
 
         if max_words <= 0:
             raise ValueError("max_words must be greater than 0")
@@ -44,82 +40,40 @@ class SentenceChunker(ChunkingStrategy):
             document.document_id if isinstance(document, Document) else source or "document"
         )
         metadata = document.metadata.copy() if isinstance(document, Document) else {}
-        source = source or (document.metadata.get("source", "") if isinstance(document, Document) else "")
+        source = source or (document.source or document.metadata.get("source", "") if isinstance(document, Document) else "")
 
-        sentences = self._split_sentences(text)
-
-        if not sentences:
-            return []
-
+        spans = sentence_spans(text)
         chunks: list[DocumentChunk] = []
-        current_sentences: list[str] = []
-        current_word_count = 0
-        chunk_index = 0
-        cursor = 0
+        first = 0
+        words = [len(text[start:end].split()) for start, end in spans]
 
-        for sentence in sentences:
-            sentence_word_count = len(sentence.split())
+        while first < len(spans):
+            stop = first + 1
+            word_count = words[first]
+            while stop < len(spans) and word_count + words[stop] <= self.max_words:
+                word_count += words[stop]
+                stop += 1
+            start, end = spans[first][0], spans[stop - 1][1]
+            chunk_text = text[start:end]
+            chunks.append(DocumentChunk(
+                chunk_id=chunk_identity(document_id, "sentence-v1", start, end, chunk_text),
+                document_id=document_id,
+                chunk_index=len(chunks),
+                text=chunk_text,
+                start_idx=start,
+                end_idx=end,
+                source=source,
+                metadata={**metadata, "max_words": self.max_words, "overlap_sentences": self.overlap_sentences},
+            ))
+            if stop == len(spans):
+                break
 
-            if current_sentences and current_word_count + sentence_word_count > self.max_words:
-                chunks.append(
-                    self._create_chunk(
-                        document_id,
-                        current_sentences,
-                        chunk_index,
-                        cursor,
-                        metadata,
-                        source,
-                    )
-                )
-
-                chunk_index += 1
-                overlap = current_sentences[-self.overlap_sentences:]
-                current_sentences = overlap.copy()
-                current_word_count = sum(len(s.split()) for s in current_sentences)
-                cursor = max(0, cursor - len(" ".join(overlap)))
-
-            current_sentences.append(sentence)
-            current_word_count += sentence_word_count
-
-        if current_sentences:
-            chunks.append(
-                self._create_chunk(
-                    document_id,
-                    current_sentences,
-                    chunk_index,
-                    cursor,
-                    metadata,
-                    source,
-                )
-            )
-
+            next_first = max(first + 1, stop - self.overlap_sentences)
+            # Keep only as much overlap as fits alongside the next sentence.
+            for index in range(first, next_first):
+                word_count -= words[index]
+            while next_first < stop and word_count + words[stop] > self.max_words:
+                word_count -= words[next_first]
+                next_first += 1
+            first = next_first
         return chunks
-
-    def _split_sentences(self, text: str) -> list[str]:
-        sentences = self.SENTENCE_PATTERN.split(text)
-        return [sentence.strip() for sentence in sentences if sentence.strip()]
-
-    def _create_chunk(
-        self,
-        document_id: str,
-        sentences: list[str],
-        chunk_index: int,
-        start_idx: int,
-        metadata: dict,
-        source: str,
-    ) -> DocumentChunk:
-        text = " ".join(sentences)
-        return DocumentChunk(
-            chunk_id=f"{document_id}_{chunk_index}",
-            document_id=document_id,
-            chunk_index=chunk_index,
-            text=text,
-            start_idx=start_idx,
-            end_idx=start_idx + len(text),
-            source=source,
-            metadata={
-                **metadata,
-                "max_words": self.max_words,
-                "overlap_sentences": self.overlap_sentences,
-            },
-        )

@@ -1,6 +1,6 @@
 import logging
 
-from ..document import Document, DocumentChunk
+from ..document import Document, DocumentChunk, chunk_identity
 from .base import ChunkingStrategy
 
 
@@ -35,7 +35,7 @@ class FixedSizeChunker(ChunkingStrategy):
             document.document_id if isinstance(document, Document) else source or "document"
         )
         metadata = document.metadata.copy() if isinstance(document, Document) else {}
-        source = source or (document.metadata.get("source", "") if isinstance(document, Document) else "")
+        source = source or (document.source or document.metadata.get("source", "") if isinstance(document, Document) else "")
 
         chunks: list[DocumentChunk] = []
         chunk_id = 0
@@ -45,7 +45,7 @@ class FixedSizeChunker(ChunkingStrategy):
             chunk_text = text[start_idx:end_idx]
 
             chunk = DocumentChunk(
-                chunk_id=chunk_id,
+                chunk_id=chunk_identity(document_id, "fixed-v1", start_idx, end_idx, chunk_text),
                 document_id=document_id,
                 chunk_index=chunk_id,
                 text=chunk_text,
@@ -56,6 +56,8 @@ class FixedSizeChunker(ChunkingStrategy):
             )
 
             chunks.append(chunk)
+            if end_idx == len(text):
+                break
             chunk_id += 1
 
         logging.info(

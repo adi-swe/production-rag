@@ -1,6 +1,8 @@
 # Production Agentic RAG replication plan
 
-Status: proposed implementation backlog. No implementation or deployment is included in this change.
+Status: implementation in progress. Phases 0 and 1 are complete. Restartable ingestion is the next milestone.
+
+Last status update: 9 December 2026. Checked items are implemented or verified as stated; unchecked items remain open, including partially implemented work.
 
 Upstream scanned: 19 October 2026. Local file structure reviewed: 11 November 2026.
 
@@ -14,7 +16,7 @@ Build a working vertical slice first: ingest a small paper collection, persist a
 
 ## What was inspected
 
-The scan covered the upstream tracked file inventory, dependency manifest, Compose configuration, API route registration, retrieval query builder and index mappings, indexing orchestration, chunker, agent graph/configuration, ingestion DAG, and test inventory. Local ingestion, document models, chunk strategies, existing tests, dependency files, and architecture documents were also reviewed. Neither application was started, and upstream test success has not been verified.
+The scan covered the upstream tracked file inventory, dependency manifest, Compose configuration, API route registration, retrieval query builder and index mappings, indexing orchestration, chunker, agent graph/configuration, ingestion DAG, and test inventory. Local ingestion, document models, chunk strategies, existing tests, dependency files, and architecture documents were also reviewed. At the original scan, neither application was started. The local Compose stack has since been built and started (see status below); upstream runtime and test success remain unverified.
 
 Key upstream implementation references, pinned to the scanned commit:
 
@@ -29,23 +31,32 @@ Key upstream implementation references, pinned to the scanned commit:
 
 ## Current local state and gaps
 
-Reusable foundations:
+### Verified status — 9 December 2026
 
-- `src/ingestion/arxiv.py`: arXiv search, pagination, metadata parsing, and download orchestration.
-- `src/ingestion/metadata.py` and `pdf.py`: JSON/CSV metadata persistence and PDF downloading. Downloading is distinct from extracting PDF content.
-- `src/services/processing/`: `Document`, `DocumentChunk`, preprocessing, a strategy manager, and fixed, recursive, sentence, and semantic chunkers.
-- `notebooks/`: setup, arXiv exploration, and chunking experiments.
-- `src/test/test_arxiv_downloader.py`: two mocked downloader checks.
+- Phase 0 and Phase 1 work and the follow-up fixes for the Copilot review are on the `feat/ingestion-pipeline` branch.
+- Docker Compose: API, PostgreSQL, OpenSearch, Redis, Ollama, and Dashboards were healthy. API health returned HTTP 200; PostgreSQL readiness, Redis PING, OpenSearch cluster health (green), and Dashboards status were checked independently.
+- Alembic migrations through `727f6de2a98c` applied successfully. A fixture paper survived a PostgreSQL service restart in a disposable database.
+- API: `http://localhost:8000/docs`; health: `/api/v1/health`. The health endpoint now checks PostgreSQL. It returned HTTP 503 during a controlled database outage and HTTP 200 after recovery. Search, answer, and agent routers are pending.
+- Dependency setup: Python 3.12, uv lockfile, runtime dependencies and a development group exist. Linux now selects CPU-only PyTorch/torchvision; the Docker image built successfully with this configuration. The setup notebook now uses uv and the obsolete `requirements.txt` was removed. Optional dependency groups belong to their feature phases.
+- Latest offline test run passed all 59 tests. The previously expected failures for semantic single-sentence input and zero sentence overlap now pass.
+- Security review followed by correctness review found no actionable issues in the ingestion reliability fixes. These were source reviews; no live-service security testing was performed.
+- The setup notebook previously started Airflow and Langfuse and verified standalone Ollama generation with `llama3.2:1b`. A bounded ingestion run, retrieval evaluation, and end-to-end RAG verification remain open.
 
-Existing scaffolds include `src/main.py`, `src/config.py`, database session/factory/adapter modules, and `.env.example`; these still need integration and validation. The modular coordinator is now `src/services/ingestion/pipeline.py`. Active API routes, end-to-end indexing, generation, orchestration, monitoring, and chat interfaces still need integration and validation.
+### Implemented foundations and remaining gaps
 
-Issues to address before extending chunking:
+- `src/services/arxiv/client.py` and `src/services/ingestion/downloader.py`: metadata fetching and PDF downloading. The API client now downloads to a temporary file and atomically replaces the cache only after a completed transfer; interrupted and cancelled transfers are covered by tests.
+- `src/services/ingestion/pipeline.py`: modular fetch → download → parse → store coordinator. Storage counts reflect independently committed papers; failed writes roll back and surface in the summary; metadata-only reruns preserve successful parsed content. Stage persistence, retry/skip orchestration, preprocessing/chunk integration, and a bounded CLI remain open.
+- `src/services/pdf_parser/`: Docling adapter and parsed-content schemas exist. Versioned parsed-output caching and live parser validation remain open.
+- `src/models/paper.py`, `src/repositories/paper.py`, and `migrations/`: paper metadata/content storage, unique arXiv identity, upserts, and initial schema exist. PostgreSQL verification covered concurrent metadata upserts, persisted processing fields, and restart durability. A live ingestion batch remains open.
+- `src/services/processing/`: document/chunk abstractions, preprocessing, strategy manager, and four chunking strategies exist. Chunk text matches its source span, and IDs are stable for the same versioned paper, strategy, span, and content.
+- `src/services/opensearch/`, `src/routers/`, and `src/schemas/api/`: search mappings/client/query code and route/schema scaffolds exist. Chunk indexing, active search/answer routes, generation services, and retrieval evaluation remain incomplete.
+- `src/test/`: offline arXiv, chunking, query-builder, and ingestion reliability tests, plus a deterministic Atom fixture. Keep tests here by project convention.
+- Dockerfile, Compose services, persistent volumes, migration startup, and configuration examples exist. Their presence does not establish completion of ingestion or the RAG application.
 
-- Local fixed-size chunking measures characters; upstream's baseline targets 600 words with 100 words overlap and a 100-word minimum. Do not copy numeric settings between those units.
-- The semantic chunker defaults to constant dummy embeddings, and its single-sentence branch calls `_create_chunk` without the required `start_idx` argument. Treat this strategy as experimental until repaired and supplied with a real embedding function.
-- Sentence overlap zero currently uses `[-0:]`, retaining all previous sentences. Recursive/sentence offset calculations also need validation against actual source spans.
-- Chunk IDs must be globally stable at the indexing boundary; the fixed strategy's per-document integer IDs are insufficient as standalone search document IDs.
-- `docs/flow.md` references a sample metadata JSON file absent from the tracked inventory. Add a small fixture and align the notebook/documentation paths.
+Fixed-size and recursive chunking use character sizes. The reference project's
+word-based settings apply to a different chunking policy. See [Processing
+Flow](flow.md) for units, offset semantics, and fixture usage. Semantic chunking
+with real embeddings remains optional and outside the baseline.
 
 Processing and ingestion now live under `src/services/processing/` and
 `src/services/ingestion/`. Keep the ingestion coordinator modular: it delegates
@@ -53,74 +64,95 @@ fetching, parsing, persistence, and later indexing to independently testable ser
 
 ## Proposed package boundaries
 
-Keep ingestion and processing independent of infrastructure. Extend the current `src` package incrementally; retain the existing application entry point, database adapters, and configuration schemas.
+Keep the existing repository structure. Add modules inside the current packages
+only when a feature needs them; do not move existing code just to match the
+reference project. Keep ingestion and processing independent of infrastructure.
 
 ```text
 src/                        # application package (imports use src.*)
   __init__.py
-  main.py                   # existing FastAPI entry point and lifespan
-  config.py                 # existing typed settings and feature flags
+  main.py                   # FastAPI entry point and lifespan
+  config.py                 # typed settings and feature flags
   dependencies.py           # API dependency providers
   database.py               # database instance/session access
   exceptions.py             # shared application exceptions
   middlewares.py            # request logging and error middleware
-  ingestion/                # existing arXiv/downloader + PDF parser adapter
-  processing/               # existing models/strategies + pipeline.py orchestration
   db/
-    factory.py              # existing database construction
-    interfaces/             # existing base and PostgreSQL adapters
-    models/                 # planned SQLAlchemy paper/processing models
-    repositories/           # planned persistence operations and upserts
+    factory.py              # database construction
+    interfaces/             # base and PostgreSQL adapters
+  models/                   # existing SQLAlchemy models; extend in place
+  repositories/             # existing persistence operations and upserts
   schemas/
-    database/               # existing database configuration schema
-    api/                    # planned request/response schemas
-  routers/                  # planned health, search, answer, agent, feedback routes
-  retrieval/                # planned OpenSearch mappings, indexing, queries
-  embeddings/               # planned passage/query embedding client
-  generation/               # planned Ollama client, prompts, context assembly
-  agents/                   # planned LangGraph state, tools, bounded workflow
-  observability/            # planned optional tracing and cache adapters
-  interfaces/               # planned Gradio and Telegram entry points
-  test/                     # current downloader tests; move into tests/unit/
-tests/                      # planned test layout outside application package
-  unit/
-  api/
-  integration/
-  fixtures/                 # deterministic metadata/text/parser fixtures
-airflow/dags/               # planned thin scheduling wrappers around src services
-migrations/                 # planned versioned database schema
-notebooks/                  # existing setup and exploration notebooks
+    database/               # database configuration schema
+    api/                    # API request/response schemas
+    arxiv/                  # paper metadata and persistence schemas
+    pdf_parser/             # parsed content schemas
+  routers/                  # existing routes; implement and register incrementally
+  services/
+    arxiv/                  # arXiv API client
+    ingestion/              # downloader, metadata, PDF download, coordinator
+    pdf_parser/             # Docling parser adapter
+    processing/             # document models, preprocessing, chunk strategies
+    opensearch/             # existing mappings, client, and queries; extend in place
+    indexing/               # add when chunk indexing is implemented
+    embeddings/             # add when query/passage embeddings are implemented
+    ollama/                 # add when generation is implemented
+    agents/                 # add when bounded agent retrieval is implemented
+    cache/                  # add when caching is implemented
+    langfuse/               # add when tracing is implemented
+    telegram/               # add when Telegram support is implemented
+  test/                     # retain existing pytest location; add tests here
+    fixtures/               # deterministic metadata/text/parser fixtures
+airflow/                    # existing Airflow configuration
+  dags/                     # thin scheduling wrappers as orchestration is added
+migrations/                 # existing Alembic schema migrations; extend in place
+notebooks/                  # exploration and experiments
 docs/                       # architecture, flow, and replication plan
-pyproject.toml              # project metadata and dependency source of truth
-uv.lock                     # planned reproducible dependency lockfile
-Dockerfile                  # planned application image
-compose.yml                 # existing empty file; populate core services
-.env.example                # existing configuration template; align with settings
+pyproject.toml              # dependency source of truth
+uv.lock                     # reproducible dependency lockfile
+Dockerfile                  # existing application image
+compose.yml                 # existing services and optional profiles
+.env.example                # configuration template
 ```
 
-This is the target local layout, combining existing files with planned additions. Keep API wiring in `src/main.py`, `src/dependencies.py`, `src/routers/`, and `src/schemas/api/`. Service code now uses `src.services.*` imports, and tests remain in `src/test/` by project convention.
+Keep API wiring in `src/main.py`, `src/dependencies.py`, `src/routers/`, and
+`src/schemas/api/`. Keep service imports under `src.services.*`, persistence in
+`src/models/` and `src/repositories/`, and tests in `src/test/`. Do not introduce
+parallel top-level ingestion, processing, retrieval, generation, or observability
+packages. Add a Gradio entry point only when the UI phase is implemented.
 
 ## Phase 0 — Reproducible baseline
 
-- [ ] Complete the `src` package migration: update legacy imports, notebook/documentation paths, and test patch targets; move `src/test/` to `tests/unit/` and configure test discovery.
-- [ ] Populate `pyproject.toml` for Python 3.12 and choose uv with a committed lockfile. Consolidate `requirements.txt` or generate it from the chosen source of truth.
-- [ ] Add separate runtime, development, and optional interface/observability dependency groups. Resolve compatible LangGraph/LangChain versions before adopting upstream graph APIs.
-- [ ] Document configuration in `.env.example`: database/search URLs, arXiv limits, embedding model/dimension and API key, Ollama endpoint/model, and optional Langfuse/Telegram credentials. Distinguish container hostnames from host URLs.
-- [ ] Repair the chunking issues above, define size/overlap units per strategy, and validate IDs, source metadata, and cleaned-text offsets.
-- [ ] Add a small deterministic metadata/text fixture and offline checks for chunk coverage, zero overlap, single sentences, and provenance. Retain the existing downloader checks.
+Complete on 8 December 2026.
 
-Acceptance: a clean checkout installs with one command; offline tests pass; every baseline chunk has stable paper identity and provenance. Start with fixed or recursive chunking; semantic chunking is optional.
+- [x] Define Python 3.12 and runtime and development dependencies in `pyproject.toml`, with `uv.lock` as the lockfile. Use CPU-only PyTorch for Linux.
+- [x] Keep the existing package and test layout. Align notebook and documentation paths and add a tracked metadata fixture for chunking experiments.
+- [x] Use the documented uv command for setup and remove the obsolete `requirements.txt`.
+- [x] Document host and Compose configuration in `.env.example`.
+- [x] Fix sentence zero overlap and semantic single-sentence handling. Verify source offsets, coverage, provenance, and stable chunk IDs. Document each strategy’s units.
+
+Acceptance verified in a fresh copy without a pre-existing virtual environment
+or `.env`. The documented install succeeded, all 50 offline tests passed,
+and the chunking notebook ran against its fixture.
 
 ## Phase 1 — API, persistence, and core infrastructure
 
-- [ ] Complete existing typed settings and FastAPI lifespan/dependencies; add routers under `src/routers/`, request/response schemas under `src/schemas/api/`, structured errors, and `GET /api/v1/health` with explicit dependency status.
-- [ ] Add SQLAlchemy models and Alembic migrations for papers, arXiv ID/version, authors/categories, dates, PDF location, parsed text/sections, processing status, and failure details.
-- [ ] Add repository upserts with unique paper/version identity; keep JSON export as an interchange/debug feature.
-- [ ] Add Dockerfile, core Compose services for API/PostgreSQL/OpenSearch, persistent volumes, readiness checks, and repeatable setup commands. Enable Redis/Ollama as subsequent phases need them.
+Complete on 9 December 2026.
 
-Acceptance: the API starts against healthy dependencies, migrations work on an empty database, and restarting services preserves a saved paper.
+- [x] Build and run the core Compose stack with persistent volumes, service health checks, and automatic migrations.
+- [x] Make `GET /api/v1/health` check PostgreSQL. Verified HTTP 503 during a database outage and HTTP 200 after recovery. Compose checks its other services independently.
+- [x] Add PDF path, processing stage, and failure details to the paper schema. Verified the full Alembic upgrade chain, legacy parsed-row backfill, and schema consistency with `alembic check`.
+- [x] Use atomic PostgreSQL upserts keyed by versioned arXiv ID. Verified eight concurrent writes returned the same paper ID, a metadata-only update preserved parsed content, and the row survived a PostgreSQL service stop and start.
+
+The PostgreSQL checks used disposable fixtures. Phase 2 will wire processing stages and failures into restartable ingestion.
 
 ## Phase 2 — Complete and restartable ingestion
+
+Status: partial. Coordinator and reliability fixes implemented; restartable stage orchestration and acceptance run remain.
+
+- [x] Preserve successful parsed content on metadata-only reruns; regression-tested.
+- [x] Roll back failed per-paper writes, retain accurate committed counts, and expose storage errors; regression-tested with SQLite.
+- [x] Publish downloaded PDFs atomically and clean temporary files on failure/cancellation; regression-tested.
 
 - [ ] Connect existing arXiv metadata fetching and PDF downloads to the database repository, with explicit date/category limits, request timeouts, retries/backoff, and rate limiting.
 - [ ] Add a Docling parser adapter returning text and optional section/page metadata. Cache parsed output by paper version and parser version.
@@ -132,6 +164,8 @@ Acceptance: ingest 10–20 papers; a second run adds no duplicate paper records;
 
 ## Phase 3 — BM25 retrieval baseline
 
+Status: Scaffolding exists; indexing, active API wiring, and evaluation remain.
+
 - [ ] Add an OpenSearch client, explicit text/keyword/date mappings, bulk indexing, and deterministic IDs based on paper version, chunker version, and chunk index.
 - [ ] Map `DocumentChunk` into search records with title, abstract, text, category, authors, publication date, source URL, section, and offsets.
 - [ ] Add `POST /api/v1/hybrid-search/` with BM25 mode first, bounded pagination/top-k, category filters, and useful hit provenance.
@@ -141,6 +175,8 @@ Acceptance: ingest 10–20 papers; a second run adds no duplicate paper records;
 Acceptance: known fixture queries retrieve the expected papers, filters behave correctly, and reindexing does not multiply chunks. Record measured results rather than inventing a quality threshold.
 
 ## Phase 4 — Embeddings and hybrid retrieval
+
+Status: Mapping/query scaffolding exists; embedding service and evaluated hybrid retrieval remain.
 
 - [ ] Implement Jina v3 query/passage embedding methods with batching, API timeout/retry handling, and vector count/dimension validation. Match the upstream 1,024-dimensional mapping for initial parity.
 - [ ] Add k-NN mapping and the reference's hybrid search behavior. Inspect and document its score combination before tuning; do not assume a particular fusion algorithm from the README.
@@ -152,6 +188,8 @@ Acceptance: batch/vector validation passes, hybrid search returns attributed hit
 
 ## Phase 5 — Grounded answers and streaming UI
 
+Status: Pending. Ollama service is running, but no model is installed and generation/UI integration is absent.
+
 - [ ] Add Ollama generation with explicit model preparation; start with upstream's `llama3.2:1b`, then measure answer quality before choosing a larger model.
 - [ ] Add context selection/deduplication, a token budget, and a source-grounded prompt. Return paper titles, arXiv links, and chunk identity with answers.
 - [ ] Implement regular and streaming `/api/v1` answer routes using the upstream route/schema definitions as the contract reference.
@@ -162,6 +200,8 @@ Acceptance: a user can ask a question over the ingested collection and receive a
 
 ## Phase 6 — Scheduling, cache, and tracing
 
+Status: Pending integration. Redis is running; optional Airflow/Langfuse Compose profiles exist but were not started or validated.
+
 - [ ] Wrap ingestion/indexing services in an Airflow DAG with bounded batches, retries, reports, and no catchup by default. Use the upstream weekday 06:00 UTC schedule as an explicit starting configuration.
 - [ ] Pass paper IDs/status summaries between tasks rather than PDFs or large parsed documents. Scope cleanup to this project's temporary directory.
 - [ ] Add Redis caching with configurable TTL; upstream's config defaults to six hours. Include query, filters, model, prompt/retrieval settings, and corpus/index version in keys.
@@ -171,6 +211,8 @@ Acceptance: a user can ask a question over the ingested collection and receive a
 Acceptance: rerunning an ingestion task is safe; repeated identical requests hit cache; a corpus change invalidates stale answers; a complete request trace is visible; cache/tracing failures degrade cleanly.
 
 ## Phase 7 — Bounded agentic RAG and Telegram
+
+Status: Pending. Route scaffolding does not provide an implemented agent workflow.
 
 - [ ] Implement LangGraph state/context and the reference graph: scope check → retrieval tool → document grading → generate, or rewrite → retrieve again; out-of-scope queries terminate early.
 - [ ] Start with two retrieval attempts and top-k three for parity. Enforce attempt, graph recursion, timeout, and context limits independently of model decisions.
@@ -196,6 +238,10 @@ The replication is complete when a fresh checkout can start the documented servi
 - Pin dependency/image versions after a successful installation and smoke run; the upstream manifest has broad lower bounds and does not by itself guarantee compatibility with newly resolved releases.
 - Preserve upstream MIT copyright/license notices if copying implementation. Deployment, provisioning paid services, and copying entire upstream modules are outside this planning change.
 
-## First implementation batch
+## Next implementation batch
 
-Start with Phase 0 as a small change: complete the `src` package and test migration, project/dependency configuration, fixture data, chunking correctness fixes, and focused offline tests. Follow with API/database/Compose foundations, then deliver the ingestion → BM25 → cited answer slice before enabling the optional stack.
+1. Complete restartable ingestion: persisted stage/error state, skip/retry behavior, parsed-output caching, preprocessing/chunk provenance, and a bounded CLI.
+2. Validate a bounded 10–20-paper run against PostgreSQL. Verify that reruns avoid duplicates, preserve successful content after failures, and retry failed papers.
+3. Implement chunk indexing and activate BM25 retrieval, then measure fixture queries before adding embeddings and generation.
+
+Keep changes inside the existing structure.

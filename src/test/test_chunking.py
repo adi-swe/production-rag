@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 import pytest
 
 from src.services.processing.chunker import ChunkManager
@@ -68,15 +71,57 @@ def test_semantic_boundaries_follow_supplied_embeddings():
     assert len({c.chunk_id for c in chunks}) == len(chunks)
 
 
-@pytest.mark.xfail(strict=True, raises=TypeError, reason="Single-sentence branch omits start_idx in _create_chunk")
 def test_semantic_single_sentence_preserves_text():
     chunks = SemanticChunker().chunk("Only one sentence.")
     assert [c.text for c in chunks] == ["Only one sentence."]
 
 
-@pytest.mark.xfail(strict=True, reason="Sentence overlap zero uses [-0:] and retains previous sentences")
 def test_sentence_zero_overlap_does_not_repeat_content():
     chunks = SentenceChunker(max_words=2, overlap_sentences=0).chunk(
         "One two. Three four. Five six."
     )
     assert [c.text for c in chunks] == ["One two.", "Three four.", "Five six."]
+
+
+def test_recursive_preserves_separators_and_covers_text_with_overlap():
+    text = "  First line.\n\nNext line.\n" + "x" * 45
+    chunks = RecursiveChunker(chunk_size=15, overlap=4).chunk(text)
+    assert chunks[0].start_idx == 0
+    assert chunks[-1].end_idx == len(text)
+    for index, chunk in enumerate(chunks):
+        assert chunk.text == text[chunk.start_idx:chunk.end_idx]
+        assert 4 < len(chunk.text) <= 15
+        if index:
+            assert chunks[index - 1].end_idx - chunk.start_idx == 4
+            assert chunk.end_idx > chunks[index - 1].end_idx
+
+
+@pytest.mark.parametrize("chunker", [
+    SentenceChunker(max_words=4, overlap_sentences=1),
+    SemanticChunker(embed=lambda _sentences: [[1, 0], [1, 0], [0, 1]]),
+])
+def test_sentence_based_chunks_report_exact_spans(chunker):
+    text = "  First topic.\n\nRelated topic.  Different topic.  "
+    chunks = chunker.chunk(text)
+    assert len(chunks) == 2
+    assert all(c.text == text[c.start_idx:c.end_idx] for c in chunks)
+
+
+@pytest.mark.parametrize("strategy", ["fixed", "recursive"])
+def test_baseline_chunks_have_stable_paper_identity_and_cleaned_offsets(strategy):
+    fixture = Path(__file__).parent / "fixtures" / "sample_arxiv_metadata.json"
+    paper = json.loads(fixture.read_text())["papers"][0]
+    manager = ChunkManager()
+    args = {"strategy": strategy, "chunk_size": 30, "overlap": 5, "metadata": paper}
+    text = "\n\n  " + paper["abstract"]
+    chunks = manager.chunk_with_metadata(text, source=paper["arxiv_id"], **args)
+    repeated = manager.chunk_with_metadata(text, source=paper["arxiv_id"], **args)
+    new_version = manager.chunk_with_metadata(text, source="fixture-paper-v2", **args)
+    cleaned = manager.preprocess_text(text)
+    ids = {c.chunk_id for c in chunks}
+    assert len(ids) == len(chunks) > 1
+    assert ids == {c.chunk_id for c in repeated}
+    assert ids.isdisjoint(c.chunk_id for c in new_version)
+    assert all(c.text == cleaned[c.start_idx:c.end_idx] for c in chunks)
+    assert all(c.document_id == c.source == paper["arxiv_id"] for c in chunks)
+    assert all(c.metadata["title"] == paper["title"] for c in chunks)

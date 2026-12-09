@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -26,6 +26,9 @@ class PaperBase(BaseModel):
     categories: List[str] = Field(..., description="Paper categories")
     published_date: datetime = Field(..., description="Date published on arXiv")
     pdf_url: str = Field(..., description="URL to PDF")
+    pdf_path: Optional[str] = Field(None, description="Location of the downloaded PDF")
+    processing_stage: Literal["pending", "downloaded", "parsed", "failed"] = "pending"
+    processing_error: Optional[str] = Field(None, description="Details of the latest processing failure")
 
 
 class PaperCreate(PaperBase):
@@ -34,7 +37,7 @@ class PaperCreate(PaperBase):
     # Parsed PDF content (optional - added when PDF is processed)
     raw_text: Optional[str] = Field(None, description="Full raw text extracted from PDF")
     sections: Optional[List[Dict[str, Any]]] = Field(None, description="List of sections with titles and content")
-    references: Optional[List[Dict[str, Any]]] = Field(None, description="List of references if extracted")
+    references: Optional[List[str | Dict[str, Any]]] = Field(None, description="List of references if extracted")
 
     # PDF processing metadata (optional)
     parser_used: Optional[str] = Field(None, description="Which parser was used (DOCLING, etc.)")
@@ -51,7 +54,7 @@ class PaperResponse(PaperBase):
     # Parsed PDF content (optional fields)
     raw_text: Optional[str] = Field(None, description="Full raw text extracted from PDF")
     sections: Optional[List[Dict[str, Any]]] = Field(None, description="List of sections with titles and content")
-    references: Optional[List[Dict[str, Any]]] = Field(None, description="List of references if extracted")
+    references: Optional[List[str | Dict[str, Any]]] = Field(None, description="List of references if extracted")
 
     # PDF processing metadata
     parser_used: Optional[str] = Field(None, description="Which parser was used")

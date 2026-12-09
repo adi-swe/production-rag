@@ -1,0 +1,15 @@
+{
+  "papers": [
+    {
+      "arxiv_id": "fixture-paper-v1",
+      "title": "Retrieval for scientific papers",
+      "abstract": "Scientific search retrieves relevant passages from long papers. Exact text spans let readers verify the evidence. Stable identifiers allow the same passage to be indexed repeatedly without duplicates.",
+      "authors": [
+        "Fixture Author"
+      ],
+      "categories": [
+        "cs.AI"
+      ]
+    }
+  ]
+}

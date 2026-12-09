@@ -3,7 +3,8 @@ import os
 from contextlib import asynccontextmanager
 import uvicorn
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
+from sqlalchemy.exc import SQLAlchemyError
 from src.config import get_settings
 from src.db.factory import make_database
 from sqlalchemy import text
@@ -94,15 +95,11 @@ async def lifespan(app: FastAPI):
     #     logger.info("Telegram bot not configured - skipping initialization")
 
     logger.info("API ready")
-    yield
-
-    # # Cleanup
-    # if hasattr(app.state, "telegram_service") and app.state.telegram_service:
-    #     await app.state.telegram_service.stop()
-    #     logger.info("Telegram bot stopped")
-
-    app.state.database.teardown()
-    logger.info("API shutdown completed...")
+    try:
+        yield
+    finally:
+        database.teardown()
+        logger.info("API shutdown completed")
 
 
 app = FastAPI(
@@ -112,19 +109,25 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-@app.get("/api/v1/health")
-def health(request: Request):
-    # with request.app.state.database.get_session() as session:
-    #     session.execute(text("SELECT 1"))
+@app.get("/api/v1/health", responses={503: {"description": "Database unavailable"}})
+def health(request: Request, response: Response):
+    """Report API readiness using a live check of its PostgreSQL connection."""
+    database_status = "healthy"
+    try:
+        with request.app.state.database.get_session() as session:
+            session.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        logger.warning("PostgreSQL health check failed")
+        database_status = "unhealthy"
+        response.status_code = 503
 
     return {
-        "status": "ok",
+        "status": "ok" if database_status == "healthy" else "degraded",
         "version": request.app.state.settings.app_version,
-        "services": {
-            "api": "healthy",
-            "database": "healthy",
-        },
+        "services": {"api": "healthy", "database": database_status},
     }
+
+
 # Include routers
 # app.include_router(ping.router, prefix="/api/v1")  # Health check endpoint
 # app.include_router(hybrid_search.router, prefix="/api/v1")  # Search chunks with BM25/hybrid

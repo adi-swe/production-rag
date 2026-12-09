@@ -18,7 +18,7 @@ Run all commands below from the project root. The shell commands use macOS/Linux
 uv sync --frozen --python 3.12
 ```
 
-This creates a `.venv` and installs the runtime and development dependencies. Commands prefixed with `uv run` use this environment automatically.
+This creates a `.venv` and installs the runtime and development dependencies. Declare dependencies in `pyproject.toml` and update `uv.lock` with `uv lock`. Commands prefixed with `uv run` use this environment automatically.
 
 ### 2. Configure the environment
 
@@ -32,12 +32,10 @@ For an API running directly on your machine, update these values in `.env`:
 
 ```dotenv
 POSTGRES_DATABASE_URL=postgresql+psycopg2://rag_user:rag_password@localhost:5432/rag_db
-OPENSEARCH_HOST=http://localhost:9200
 OPENSEARCH__HOST=http://localhost:9200
 OLLAMA_HOST=http://localhost:11434
 REDIS__HOST=localhost
 TELEGRAM__ENABLED=false
-LANGFUSE_ENABLED=false
 LANGFUSE__ENABLED=false
 ```
 
@@ -71,7 +69,7 @@ From another terminal, verify the API responds:
 curl --fail http://localhost:8000/api/v1/health
 ```
 
-The response should contain `"status":"ok"`. The health handler currently returns static service statuses; it does not perform a fresh database connectivity check.
+The endpoint checks PostgreSQL on each request. It returns HTTP 200 with `"status":"ok"` when the database responds and HTTP 503 with `"status":"degraded"` when the database is unavailable.
 
 ### 5. Stop the project
 

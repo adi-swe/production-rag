@@ -61,3 +61,4 @@ class ParsedPaper(BaseModel):
 
     arxiv_metadata: ArxivMetadata = Field(..., description="Metadata from arXiv API")
     pdf_content: Optional[PdfContent] = Field(None, description="Content extracted from PDF")
+    pdf_path: Optional[str] = None

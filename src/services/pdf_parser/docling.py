@@ -1,5 +1,7 @@
+import asyncio
 import logging
 from pathlib import Path
+from threading import Lock
 from typing import Optional
 
 import pypdfium2 as pdfium
@@ -10,6 +12,7 @@ from src.exceptions import PDFParsingException, PDFValidationError
 from src.schemas.pdf_parser.models import PaperFigure, PaperSection, PaperTable, ParserType, PdfContent
 
 logger = logging.getLogger(__name__)
+_pdfium_lock = Lock()
 
 
 class DoclingParser:
@@ -89,6 +92,10 @@ class DoclingParser:
             raise PDFValidationError(f"Error validating PDF {pdf_path}: {e}")
 
     async def parse_pdf(self, pdf_path: Path) -> Optional[PdfContent]:
+        """Run blocking validation and conversion outside the event loop."""
+        return await asyncio.to_thread(self._parse_pdf, pdf_path)
+
+    def _parse_pdf(self, pdf_path: Path) -> Optional[PdfContent]:
         """Parse PDF using Docling parser.
         Limited to 20 pages to avoid memory issues with large papers.
 
@@ -96,15 +103,13 @@ class DoclingParser:
         :returns: PdfContent object or None if parsing failed
         """
         try:
-            # Validate PDF first (includes size and page limits)
-            self._validate_pdf(pdf_path)
-
-            # Warm up models on first use
-            self._warm_up_models()
-
-            # Convert PDF using the modern API
-            # Limit processing to avoid memory issues with large papers
-            result = self._converter.convert(str(pdf_path), max_num_pages=self.max_pages, max_file_size=self.max_file_size_bytes)
+            # PDFium calls cannot overlap across threads, even for different documents.
+            with _pdfium_lock:
+                self._validate_pdf(pdf_path)
+                self._warm_up_models()
+                result = self._converter.convert(
+                    str(pdf_path), max_num_pages=self.max_pages, max_file_size=self.max_file_size_bytes
+                )
 
             # Extract structured content
             doc = result.document

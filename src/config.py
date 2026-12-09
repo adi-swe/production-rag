@@ -95,6 +95,7 @@ class OpenSearchSettings(BaseConfigSettings):
     index_name: str = "arxiv-papers"
     chunk_index_suffix: str = "chunks"  # Creates single hybrid index: {index_name}-{suffix}
     max_text_size: int = 1000000
+    ca_certs: str | None = None
 
     # Vector search settings
     vector_dimension: int = 1024  # Jina embeddings dimension
@@ -103,6 +104,7 @@ class OpenSearchSettings(BaseConfigSettings):
     # Hybrid search settings
     rrf_pipeline_name: str = "hybrid-rrf-pipeline"
     hybrid_search_size_multiplier: int = 2  # Get k*multiplier for better recall
+    hybrid_search_pagination_depth: int = Field(default=100, ge=1, le=10000)
 
 
 class LangfuseSettings(BaseConfigSettings):
@@ -190,7 +192,7 @@ class Settings(BaseConfigSettings):
     def validate_database_url(cls, v: str) -> str:
         if not (v.startswith("postgresql://") or v.startswith("postgresql+psycopg2://")):
             raise ValueError("Database URL must start with 'postgresql://' or 'postgresql+psycopg2://'")
-        return v
+        return v.replace("postgresql://", "postgresql+psycopg2://", 1) if v.startswith("postgresql://") else v
 
 
 def get_settings() -> Settings:
