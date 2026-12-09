@@ -148,7 +148,7 @@ The PostgreSQL checks used disposable fixtures. Phase 2 will wire processing sta
 
 ## Phase 2 — Complete and restartable ingestion
 
-Status: partial. Coordinator and reliability fixes implemented; restartable stage orchestration and acceptance run remain.
+Status: partial. The batch path persists each PDF outcome as it finishes and skips previously parsed paper versions. Parsed-output caching by parser version, chunk provenance, a bounded CLI, and the live acceptance run remain.
 
 - [x] Preserve successful parsed content on metadata-only reruns; regression-tested.
 - [x] Roll back failed per-paper writes, retain accurate committed counts, and expose storage errors; regression-tested with SQLite.
@@ -157,7 +157,8 @@ Status: partial. Coordinator and reliability fixes implemented; restartable stag
 - [ ] Connect existing arXiv metadata fetching and PDF downloads to the database repository, with explicit date/category limits, request timeouts, retries/backoff, and rate limiting.
 - [ ] Add a Docling parser adapter returning text and optional section/page metadata. Cache parsed output by paper version and parser version.
 - [ ] Extend `src/services/ingestion/pipeline.py`: paper → parse → preprocess → chunk → attach provenance. Preserve abstracts as a clearly labeled fallback when full text is unavailable.
-- [ ] Record stage status and make failed papers independently retryable. Avoid silently treating partial fetches as completed runs.
+- [x] Persist PDF stage and failure details per paper. Rerunning the same batch retries failed papers, skips parsed versions, and preserves completed writes if the rest of the batch is interrupted.
+- [ ] Report partial metadata-fetch failures explicitly.
 - [ ] Add a bounded CLI command to ingest a small fixture-backed batch before scheduling it.
 
 Acceptance: ingest 10–20 papers; a second run adds no duplicate paper records; a failed PDF leaves usable metadata and an explicit retryable status. Offline fixtures cover malformed metadata and parse/download failures.

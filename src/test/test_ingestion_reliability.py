@@ -168,3 +168,128 @@ def test_parsed_references_and_pdf_path_are_persisted(session, tmp_path):
     saved = PaperRepository(session).get_by_arxiv_id(metadata.arxiv_id)
     assert saved.references == ["Retrieved reference"]
     assert saved.pdf_path == parsed.pdf_path
+
+
+@pytest.mark.asyncio
+async def test_ingestion_retries_failed_papers_and_skips_successes_after_restart(session, tmp_path):
+    from src.schemas.pdf_parser.models import ParserType, PdfContent
+
+    successful = paper("2401.00001v1")
+    failed_download = paper("2401.00002v1")
+    failed_parse = paper("2401.00003v1")
+    papers = [successful, failed_download, failed_parse]
+    pdf_paths = {item.arxiv_id: tmp_path / f"{item.arxiv_id}.pdf" for item in papers}
+    content = PdfContent(raw_text="Parsed paper", parser_used=ParserType.DOCLING)
+
+    async def download_first(item, force):
+        if item == failed_download:
+            raise PDFDownloadException("request failed")
+        return pdf_paths[item.arxiv_id]
+
+    async def parse_first(path):
+        return None if path == pdf_paths[failed_parse.arxiv_id] else content
+
+    service = IngestionPipeline(
+        SimpleNamespace(
+            pdf_cache_dir=tmp_path,
+            fetch_papers=AsyncMock(return_value=papers),
+            download_pdf=AsyncMock(side_effect=download_first),
+        ),
+        SimpleNamespace(parse_pdf=AsyncMock(side_effect=parse_first)),
+    )
+    first = await service.fetch_and_process_papers(db_session=session)
+    assert first["papers_stored"] == 3
+    assert first["pdfs_downloaded"] == 2
+    assert first["pdfs_parsed"] == 1
+    assert len(first["errors"]) == 2
+
+    repo = PaperRepository(session)
+    assert repo.get_by_arxiv_id(successful.arxiv_id).processing_stage == "parsed"
+    assert repo.get_by_arxiv_id(failed_download.arxiv_id).processing_error.startswith("Download failed")
+    failed_row = repo.get_by_arxiv_id(failed_parse.arxiv_id)
+    assert failed_row.processing_stage == "failed"
+    assert failed_row.processing_error.startswith("Parse failed")
+    assert failed_row.pdf_path == str(pdf_paths[failed_parse.arxiv_id])
+    assert failed_row.abstract == failed_parse.abstract
+    session.rollback()
+
+    async def download_retry(item, force):
+        return pdf_paths[item.arxiv_id]
+
+    retry = IngestionPipeline(
+        SimpleNamespace(
+            pdf_cache_dir=tmp_path,
+            fetch_papers=AsyncMock(return_value=papers),
+            download_pdf=AsyncMock(side_effect=download_retry),
+        ),
+        SimpleNamespace(parse_pdf=AsyncMock(return_value=content)),
+    )
+    with Session(session.get_bind()) as restarted_session:
+        second = await retry.fetch_and_process_papers(db_session=restarted_session)
+        assert second["pdfs_skipped"] == 1
+        assert second["pdfs_parsed"] == 2
+        assert second["errors"] == []
+        assert {call.args[0].arxiv_id for call in retry.arxiv_client.download_pdf.await_args_list} == {
+            failed_download.arxiv_id, failed_parse.arxiv_id,
+        }
+        restarted_repo = PaperRepository(restarted_session)
+        assert restarted_repo.get_count() == 3
+        assert all(row.processing_stage == "parsed" and row.processing_error is None
+                   for row in restarted_repo.get_all())
+
+
+@pytest.mark.asyncio
+async def test_completed_paper_is_committed_before_slow_batch_item_finishes(session, tmp_path):
+    import asyncio
+    from src.schemas.pdf_parser.models import ParserType, PdfContent
+
+    fast, slow = paper("2401.00001v1"), paper("2401.00002v1")
+    slow_started = asyncio.Event()
+    cancellation_seen = asyncio.Event()
+
+    async def download(item, force):
+        if item == slow:
+            slow_started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancellation_seen.set()
+        return tmp_path / "paper.pdf"
+
+    service = IngestionPipeline(
+        SimpleNamespace(
+            pdf_cache_dir=tmp_path, fetch_papers=AsyncMock(return_value=[fast, slow]),
+            download_pdf=AsyncMock(side_effect=download),
+        ),
+        SimpleNamespace(parse_pdf=AsyncMock(return_value=PdfContent(
+            raw_text="Completed", parser_used=ParserType.DOCLING,
+        ))),
+    )
+    ingest = asyncio.create_task(service.fetch_and_process_papers(db_session=session))
+    try:
+        async with asyncio.timeout(3):
+            await slow_started.wait()
+            while True:
+                with Session(session.get_bind()) as observer:
+                    saved = PaperRepository(observer).get_by_arxiv_id(fast.arxiv_id)
+                    if saved is not None:
+                        assert saved.processing_stage == "parsed"
+                        break
+                await asyncio.sleep(0)
+    finally:
+        ingest.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await ingest
+    assert cancellation_seen.is_set()
+
+
+def test_late_failure_preserves_successful_processing_state(session):
+    metadata = paper().model_dump()
+    repo = PaperRepository(session)
+    repo.upsert(PaperCreate(**metadata, raw_text="Saved", pdf_processed=True, pdf_path="original.pdf"))
+    saved = repo.upsert(PaperCreate(
+        **metadata, processing_stage="failed", processing_error="Late failure", pdf_path="retry.pdf",
+    ))
+    assert saved.pdf_processed and saved.raw_text == "Saved"
+    assert saved.processing_stage == "parsed" and saved.processing_error is None
+    assert saved.pdf_path == "original.pdf"
