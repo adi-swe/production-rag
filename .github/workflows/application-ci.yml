@@ -1,0 +1,79 @@
+name: Application CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: application-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Test and smoke-test the API
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      POSTGRES_DATABASE_URL: postgresql+psycopg2://ci_user:ci_password@127.0.0.1:5432/rag_ci
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci_user
+          POSTGRES_PASSWORD: ci_password
+          POSTGRES_DB: rag_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci_user -d rag_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.5"
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+
+      - name: Validate Compose configuration
+        run: |
+          cp .env.example .env
+          trap 'rm -f .env' EXIT
+          docker compose --profile '*' config --quiet
+
+      - name: Run tests
+        run: uv run --no-sync pytest -q
+
+      - name: Apply and verify database migrations
+        run: |
+          uv run --no-sync alembic upgrade head
+          uv run --no-sync alembic check
+
+      - name: Start API and check readiness
+        run: |
+          .venv/bin/uvicorn src.main:app --host 127.0.0.1 --port 8000 > "$RUNNER_TEMP/rag-api.log" 2>&1 &
+          api_pid=$!
+          trap 'kill "$api_pid" 2>/dev/null || true' EXIT
+
+          if ! curl --fail-with-body --silent --show-error --retry 10 --retry-connrefused \
+              --retry-max-time 25 --max-time 3 http://127.0.0.1:8000/api/v1/health; then
+            cat "$RUNNER_TEMP/rag-api.log"
+            exit 1
+          fi

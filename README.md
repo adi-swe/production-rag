@@ -81,6 +81,14 @@ docker compose down
 
 Docker keeps database data in its named volume for the next startup.
 
+## Application CI
+
+The [Application CI workflow](.github/workflows/application-ci.yml) runs for
+pull requests into `main` and pushes to `main`. It installs Python dependencies
+from the lockfile, validates the Compose configuration, runs pytest, applies
+Alembic migrations to a fresh PostgreSQL service, and checks API readiness.
+You can also run it manually from GitHub Actions.
+
 ## Start the full stack locally with Docker
 
 This repository has no separate frontend app; use the API docs and service dashboards listed below. This containerized flow only requires Docker with Compose; Python and `uv` are needed for the local development flow above. Stop any local API process using port `8000` before starting.
