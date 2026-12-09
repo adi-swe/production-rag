@@ -173,7 +173,7 @@ class IngestionPipeline:
             if include_chunks:
                 manager = ChunkManager()
                 for paper in papers:
-                    chunks = self._prepare_chunks(manager, paper, prepared.get(paper.arxiv_id), parser_version)
+                    chunks = self.prepare_chunks(manager, paper, prepared.get(paper.arxiv_id), parser_version)
                     results["chunks"].extend(chunk.to_dict() for chunk in chunks)
 
             # Calculate total processing time
@@ -200,9 +200,10 @@ class IngestionPipeline:
             raise PipelineException(f"Pipeline execution failed: {e}") from e
 
     @staticmethod
-    def _prepare_chunks(
+    def prepare_chunks(
         manager: ChunkManager, paper: ArxivPaper, raw_text: str | None, parser_version: str | None
     ) -> list[DocumentChunk]:
+        """Build the same searchable chunks for exports and database rebuilds."""
         source_text = manager.preprocess_text(raw_text) if raw_text else ""
         kind = "pdf" if source_text else "abstract"
         if not source_text:
